@@ -22,11 +22,19 @@ object EpubBookSource {
     private const val MAX_ENTRY_COUNT = 20_000
     private const val MAX_EXTRACTED_BYTES = 512L * 1024L * 1024L
 
+    private fun folderOf(context: Context, source: File): File =
+        File(context.filesDir, "epub_books/" + sha256(source.absolutePath + ":" + source.length() + ":" + source.lastModified()))
+
+    /** Deletes the unpacked pages of a book that leaves the library. */
+    fun forget(context: Context, rawUri: String) {
+        val source = File(Uri.parse(rawUri).path ?: return)
+        if (source.isFile) folderOf(context, source).deleteRecursively()
+    }
+
     fun prepare(context: Context, rawUri: String): EpubBook? = runCatching {
         val source = File(Uri.parse(rawUri).path ?: return@runCatching null)
         if (!source.isFile) return@runCatching null
-        val id = sha256(source.absolutePath + ":" + source.length() + ":" + source.lastModified())
-        val root = File(context.filesDir, "epub_books/$id")
+        val root = folderOf(context, source)
         val marker = File(root, ".ready")
         if (!marker.exists()) {
             root.deleteRecursively()
@@ -84,7 +92,7 @@ object EpubBookSource {
         readingFile.writeText(buildReadingHtml(title, chapters))
         marker.writeText("1")
         EpubBook(title, author, coverFile, readingFile)
-    }.getOrNull()
+    }.onFailure { android.util.Log.w("PinImage", "Cannot open this EPUB", it) }.getOrNull()
 
     private fun extractSafely(source: File, root: File) {
         ZipFile(source).use { zip ->
@@ -118,7 +126,6 @@ object EpubBookSource {
 
     private fun parseXml(file: File) = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
-        isXIncludeAware = false
         setExpandEntityReferences(false)
         runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
         runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }

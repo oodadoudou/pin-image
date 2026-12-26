@@ -5,13 +5,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
 import android.os.SystemClock
 import android.view.GestureDetector
-import android.view.Gravity
+import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -19,6 +21,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import app.pinimage.R
 import app.pinimage.util.BitmapLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,21 +83,27 @@ class FloatingItemView(
     }
     private val bitmapRect = RectF()
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = context.getColor(R.color.accent)
         style = Paint.Style.STROKE
         strokeWidth = 2f.dp
     }
     private val pinBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = context.getColor(R.color.accent)
+        style = Paint.Style.FILL
+    }
+    private val handleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.GRAY
         textSize = 14f.dp
+        textAlign = Paint.Align.CENTER
     }
 
     private var bitmap: Bitmap? = null
+    private var loaded = false
     private var epubBook: EpubBook? = null
     private var epubWebView: WebView? = null
     private var epubSaveJob: Job? = null
@@ -111,8 +120,9 @@ class FloatingItemView(
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
-    val handleRadius = 14f.dp
-    val edgePadding = 18f.dp
+    private val handleRadius = 7f.dp
+    private val handleReach = 35f.dp
+    private val edgePadding = 10f.dp
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -130,6 +140,10 @@ class FloatingItemView(
     private var resizeEdge = 0
 
     private var toolbar: FloatingToolbar? = null
+    private var handle: PassThroughHandle? = null
+
+    /** Set while a colour is being looked for: the finger then points instead of moving the picture. */
+    private var picker: ColorPicker? = null
     private var toolbarHideJob: Job? = null
     private var didPanSinceDown = false
 
@@ -139,6 +153,7 @@ class FloatingItemView(
         setWillNotDraw(false)
         setLayerType(LAYER_TYPE_HARDWARE, null)
         alpha = item.display.opacity
+        bitmapPaint.colorFilter = if (item.display.grey) GREY else null
         val init = FloatArray(9).also { contentMatrix.getValues(it) }
         init[Matrix.MSCALE_X] = item.content.zoom
         init[Matrix.MSCALE_Y] = item.content.zoom
@@ -161,6 +176,7 @@ class FloatingItemView(
     val originalItem: FloatingItem get() = item
     val isPdf: Boolean get() = item.mediaKind == MediaKind.Pdf
     val isEpub: Boolean get() = item.mediaKind == MediaKind.Epub
+    val isImage: Boolean get() = item.mediaKind == MediaKind.Image
 
     fun currentPdfPage(): Int = pdfCurrentPage
 
@@ -201,9 +217,85 @@ class FloatingItemView(
     fun applyExternalUpdate(newItem: FloatingItem) {
         item = newItem
         contentRotation = newItem.content.rotation
-        alpha = newItem.display.opacity
+        bitmapPaint.colorFilter = if (newItem.display.grey) GREY else null
+        applyTouch()
         refreshToolbarLockIcon()
         invalidate()
+    }
+
+    /** How many pins that let touches through lie over one another here, this one included. */
+    var throughLayers = 1
+        set(value) {
+            if (field == value) return
+            field = value
+            applyTouch()
+        }
+
+    /** Android asks the window how clear it is, not the view: see [throughOpacity]. */
+    fun applyTouch() {
+        val through = item.passThrough
+        alpha = if (through) 1f else item.display.opacity
+        val lp = layoutParams as? android.view.WindowManager.LayoutParams ?: return
+        val untouchable = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (through) lp.flags or untouchable else lp.flags and untouchable.inv()
+        val windowAlpha = if (through) throughOpacity(item.display.opacity, touchLimit(), throughLayers) else 1f
+        if (flags != lp.flags || windowAlpha != lp.alpha) {
+            lp.flags = flags
+            lp.alpha = windowAlpha
+            updateWindowLayout(lp)
+        }
+        syncHandle()
+    }
+
+    private fun touchLimit(): Float =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 1f
+        else context.getSystemService(android.hardware.input.InputManager::class.java).maximumObscuringOpacityForTouch
+
+    fun setPassThrough(on: Boolean) {
+        if (on && editMode == EditMode.FrameEdit) setEditMode(EditMode.View)
+        hideToolbar()
+        callbacks.onItemUpdated(this, currentItem.copy(passThrough = on))
+        if (!on) showToolbar()
+    }
+
+    private fun syncHandle() {
+        if (item.passThrough && visibility == VISIBLE && layoutParams is android.view.WindowManager.LayoutParams) {
+            (handle ?: PassThroughHandle(context, this).also { handle = it }).show()
+        } else handle?.hide()
+    }
+
+    override fun setVisibility(visibility: Int) {
+        super.setVisibility(visibility)
+        syncHandle()
+    }
+
+    private fun changeDisplay(change: (DisplayProps) -> DisplayProps) =
+        callbacks.onItemUpdated(this, currentItem.let { it.copy(display = change(it.display)) })
+
+    fun toggleMirror(): Boolean = (!item.display.mirrored).also { on -> changeDisplay { it.copy(mirrored = on) } }
+
+    fun toggleGrey(): Boolean = (!item.display.grey).also { on -> changeDisplay { it.copy(grey = on) } }
+
+    fun startPicking(onColor: (Int) -> Unit) {
+        picker = ColorPicker(this, onColor) { x, y -> pictureColor(x, y) }.also { it.point(width / 2f, height / 2f) }
+        keepToolbar()
+    }
+
+    fun stopPicking() {
+        if (picker == null) return
+        picker = null
+        invalidate()
+        if (toolbar?.isOpen == true) keepToolbar()
+    }
+
+    private fun pictureColor(x: Float, y: Float): Int? {
+        val inverse = Matrix().also { if (!contentMatrix.invert(it)) return null }
+        val at = inContent(x, y).let { floatArrayOf(it.first, it.second) }.also(inverse::mapPoints)
+        return bitmap?.let { colorNear(it, at[0].toInt(), at[1].toInt()) }
+    }
+
+    fun previewOpacity(value: Float) {
+        alpha = value
     }
 
     fun setOpacity(value: Float) {
@@ -221,7 +313,8 @@ class FloatingItemView(
 
     fun rotateContentClockwise() {
         if (isEpub) return
-        contentRotation = (contentRotation + 90f) % 360f
+        // Seen in the mirror, a turn goes the other way round.
+        contentRotation = (contentRotation + if (item.display.mirrored) 270f else 90f) % 360f
         val updated = currentItem.copy(content = currentItem.content.copy(rotation = contentRotation))
         applyExternalUpdate(updated)
         callbacks.onItemUpdated(this, updated)
@@ -234,11 +327,14 @@ class FloatingItemView(
         callbacks.onItemUpdated(this, currentItem)
     }
 
-    fun setEditMode(mode: EditMode) {
+    /** While its frame is being moved, a book must not scroll under the finger. */
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean = editMode == EditMode.FrameEdit
+
+    fun setEditMode(mode: EditMode, keepToolbar: Boolean = false) {
         this.editMode = mode
         epubWebView?.isEnabled = mode == EditMode.View
         if (mode == EditMode.View) {
-            hideToolbar()
+            if (!keepToolbar) hideToolbar()
             callbacks.onExitEditMode()
         }
         val lp = layoutParams as? android.view.WindowManager.LayoutParams
@@ -256,33 +352,45 @@ class FloatingItemView(
         invalidate()
     }
 
-    fun showToolbar(autoHide: Boolean = true) {
-        if (toolbar == null) {
-            val tb = FloatingToolbar(context, this)
-            toolbar = tb
-            addView(tb, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                topMargin = 6f.dp.toInt()
-            })
-        }
-        toolbar?.visibility = VISIBLE
+    fun showToolbar() {
+        val bar = toolbar ?: FloatingToolbar(context, this).also { toolbar = it }
         callbacks.onToolbarShown(this)
         updateOutsideTouchFlag(true)
+        bar.show()
+        keepToolbar()
+    }
+
+    /** Restarts the countdown after which an unused toolbar goes away. */
+    fun keepToolbar() {
         toolbarHideJob?.cancel()
-        if (autoHide) {
-            toolbarHideJob = scope.launch {
-                delay(TOOLBAR_AUTO_HIDE_MS)
-                toolbar?.collapse()
-                toolbar?.visibility = GONE
-                if (editMode == EditMode.View) updateOutsideTouchFlag(false)
-            }
+        if (picker != null) return
+        toolbarHideJob = scope.launch {
+            delay(TOOLBAR_AUTO_HIDE_MS)
+            hideToolbar()
         }
+    }
+
+    /** After the screen was turned. */
+    fun placeControls() {
+        toolbar?.takeIf { it.isOpen }?.place()
+        handle?.place()
+    }
+
+    /** Where the window really is: Android pushes a window that hangs over the edge back onto the screen. */
+    fun shownFrame(): Box? {
+        val lp = layoutParams as? android.view.WindowManager.LayoutParams ?: return null
+        val screen = android.graphics.Rect().also(::getWindowVisibleDisplayFrame)
+        return Box(lp.x, lp.y, lp.width, lp.height).inside(screen.width(), screen.height())
+    }
+
+    fun raiseToolbar() {
+        handle?.raise()
+        toolbar?.raise()
     }
 
     fun hideToolbar() {
         toolbarHideJob?.cancel()
-        toolbar?.collapse()
-        toolbar?.visibility = GONE
+        toolbar?.hide()
         if (editMode == EditMode.View) updateOutsideTouchFlag(false)
     }
 
@@ -299,7 +407,7 @@ class FloatingItemView(
     }
 
     fun refreshToolbarLockIcon() {
-        toolbar?.bindLockIcon(item.state)
+        toolbar?.bindLock(item.state)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -312,6 +420,7 @@ class FloatingItemView(
 
     private fun loadContent(uri: String, fitAfterLoad: Boolean) {
         loadJob?.cancel()
+        loaded = false
         loadJob = scope.launch(Dispatchers.Main) {
             pdfSource?.close()
             pdfSource = null
@@ -333,6 +442,7 @@ class FloatingItemView(
             } else {
                 bitmap = withContext(Dispatchers.IO) { BitmapLoader.load(context, uri) }
             }
+            loaded = true
             if ((bitmap != null || pdfSource != null) && width > 0 && height > 0 && fitAfterLoad) {
                 fitContentToFrame()
                 callbacks.onItemUpdated(this@FloatingItemView, currentItem)
@@ -343,8 +453,10 @@ class FloatingItemView(
 
     fun replaceImage(uri: String) {
         BitmapLoader.evict(item.imageUri)
+        // A document may have become a picture, which has other controls.
+        hideToolbar()
+        toolbar = null
         val updated = item.copy(imageUri = uri, mediaKind = MediaKind.Image, content = ContentTransform())
-        applyExternalUpdate(updated)
         callbacks.onItemUpdated(this, updated)
         loadContent(uri, fitAfterLoad = true)
     }
@@ -393,7 +505,7 @@ class FloatingItemView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (item.mediaKind == MediaKind.Epub) return
+        if (epubWebView != null) return
         if (item.mediaKind == MediaKind.Pdf && pdfSource != null) {
             drawPdf(canvas)
             drawPinBorder(canvas)
@@ -403,18 +515,21 @@ class FloatingItemView(
         val bmp = bitmap
         if (bmp != null) {
             val save = canvas.save()
+            if (item.display.mirrored) canvas.scale(-1f, 1f, width / 2f, height / 2f)
             canvas.rotate(contentRotation, width / 2f, height / 2f)
             canvas.concat(contentMatrix)
             bitmapRect.set(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
             canvas.drawBitmap(bmp, null, bitmapRect, bitmapPaint)
             canvas.restoreToCount(save)
         } else {
-            canvas.drawText(context.getString(app.pinimage.R.string.loading), 12f.dp, height / 2f, textPaint)
+            canvas.drawColor(context.getColor(R.color.surface))
+            canvas.drawText(context.getString(if (loaded) R.string.cannot_open else R.string.loading), width / 2f, height / 2f, textPaint)
         }
 
         drawPinBorder(canvas)
 
         if (editMode == EditMode.FrameEdit) drawEditFrame(canvas)
+        picker?.draw(canvas)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -537,7 +652,7 @@ class FloatingItemView(
         val boxWidth = maxOf(56f.dp, pdfCounterTextPaint.measureText(label) + 20f.dp)
         val boxHeight = 28f.dp
         val rect = RectF(width - boxWidth - 10f.dp, height - boxHeight - 10f.dp, width - 10f.dp, height - 10f.dp)
-        canvas.drawRoundRect(rect, boxHeight / 2f, boxHeight / 2f, pdfCounterBackgroundPaint)
+        canvas.drawRoundRect(rect, boxHeight / 4f, boxHeight / 4f, pdfCounterBackgroundPaint)
         val baseline = rect.centerY() - (pdfCounterTextPaint.ascent() + pdfCounterTextPaint.descent()) / 2f
         canvas.drawText(label, rect.centerX(), baseline, pdfCounterTextPaint)
     }
@@ -562,7 +677,11 @@ class FloatingItemView(
         }
     }
 
-    override fun onDetachedFromWindow() {
+    /** Frees what the pin holds. Not tied to leaving the window: changing the order takes a pin off and puts it back. */
+    fun release() {
+        handle?.hide()
+        toolbarHideJob?.cancel()
+        toolbar?.hide()
         loadJob?.cancel()
         epubSaveJob?.cancel()
         epubWebView?.destroy()
@@ -572,7 +691,6 @@ class FloatingItemView(
         pdfSource?.close()
         pdfSource = null
         pdfPageCache.evictAll()
-        super.onDetachedFromWindow()
     }
 
     private fun drawPinBorder(canvas: Canvas) {
@@ -608,6 +726,7 @@ class FloatingItemView(
     }
 
     private fun drawHandle(canvas: Canvas, cx: Float, cy: Float) {
+        canvas.drawCircle(cx, cy, handleRadius + 2f.dp, handleRingPaint)
         canvas.drawCircle(cx, cy, handleRadius, handlePaint)
     }
 
@@ -632,12 +751,17 @@ class FloatingItemView(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            if (toolbar?.contains(event.rawX, event.rawY) == true) return false
             hideToolbar()
             onTapOutside?.invoke()
             if (editMode == EditMode.FrameEdit) {
                 setEditMode(EditMode.View)
             }
             return false
+        }
+        picker?.let {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) it.point(event.x, event.y)
+            return true
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> handleDown(event)
@@ -657,6 +781,7 @@ class FloatingItemView(
         private const val TOOLBAR_AUTO_HIDE_MS = 5_000L
         private const val PDF_CACHE_BYTES = 64 * 1024 * 1024
         private const val PDF_PAGE_GAP = 18f
+        private val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }
 
     private fun handleDown(ev: MotionEvent) {
@@ -710,7 +835,7 @@ class FloatingItemView(
         val right = width - edgePadding
         val bottom = height - edgePadding
         var edge = 0
-        val cornerRange = handleRadius * 2.5f
+        val cornerRange = handleReach
         if (abs(x - left) <= cornerRange) edge = edge or EDGE_LEFT
         if (abs(x - right) <= cornerRange) edge = edge or EDGE_RIGHT
         if (abs(y - top) <= cornerRange) edge = edge or EDGE_TOP
@@ -749,8 +874,9 @@ class FloatingItemView(
                 }
                 if (item.state == LockState.FullyLocked) return
                 val values = downContentMatrixValues.copyOf()
-                values[Matrix.MTRANS_X] = values[Matrix.MTRANS_X] + totalDx
-                values[Matrix.MTRANS_Y] = values[Matrix.MTRANS_Y] + totalDy
+                val (dx, dy) = unrotate(if (item.display.mirrored) -totalDx else totalDx, totalDy, contentRotation)
+                values[Matrix.MTRANS_X] += dx
+                values[Matrix.MTRANS_Y] += dy
                 contentMatrix.setValues(values)
                 invalidate()
             }
@@ -765,10 +891,8 @@ class FloatingItemView(
                 val effectiveFactor = if (baseScale == 0f) 1f else newScale / baseScale
                 values[Matrix.MSCALE_X] = newScale
                 values[Matrix.MSCALE_Y] = newScale
-                values[Matrix.MTRANS_X] = focus.first - (focus.first - values[Matrix.MTRANS_X]) * effectiveFactor
-                values[Matrix.MTRANS_Y] = focus.second - (focus.second - values[Matrix.MTRANS_Y]) * effectiveFactor
-                values[Matrix.MTRANS_X] += (focus.first - lastFocusX) * 0f
-                values[Matrix.MTRANS_Y] += (focus.second - lastFocusY) * 0f
+                values[Matrix.MTRANS_X] = focus.first - (lastFocusX - values[Matrix.MTRANS_X]) * effectiveFactor
+                values[Matrix.MTRANS_Y] = focus.second - (lastFocusY - values[Matrix.MTRANS_Y]) * effectiveFactor
                 contentMatrix.setValues(values)
                 invalidate()
             }
@@ -796,14 +920,14 @@ class FloatingItemView(
                     var newH = origH
                     var newX = origX
                     var newY = origY
-                    if (resizeEdge and EDGE_RIGHT != 0) newW = (downFrameW + totalDx).toInt().coerceAtLeast(80)
-                    if (resizeEdge and EDGE_BOTTOM != 0) newH = (downFrameH + totalDy).toInt().coerceAtLeast(80)
+                    if (resizeEdge and EDGE_RIGHT != 0) newW = (downFrameW + totalDx).toInt().coerceAtLeast(MIN_FRAME)
+                    if (resizeEdge and EDGE_BOTTOM != 0) newH = (downFrameH + totalDy).toInt().coerceAtLeast(MIN_FRAME)
                     if (resizeEdge and EDGE_LEFT != 0) {
-                        newW = (downFrameW - totalDx).toInt().coerceAtLeast(80)
+                        newW = (downFrameW - totalDx).toInt().coerceAtLeast(MIN_FRAME)
                         newX = downFrameX + (downFrameW - newW)
                     }
                     if (resizeEdge and EDGE_TOP != 0) {
-                        newH = (downFrameH - totalDy).toInt().coerceAtLeast(80)
+                        newH = (downFrameH - totalDy).toInt().coerceAtLeast(MIN_FRAME)
                         newY = downFrameY + (downFrameH - newH)
                     }
                     lp.x = newX; lp.y = newY; lp.width = newW; lp.height = newH
@@ -826,15 +950,6 @@ class FloatingItemView(
 
     private fun handleUp(ev: MotionEvent) {
         removeCallbacks(longPressRunnable)
-        val visibleToolbar = toolbar?.takeIf { it.visibility == VISIBLE }
-        if (visibleToolbar != null &&
-            ev.y >= visibleToolbar.top && ev.y <= visibleToolbar.bottom &&
-            visibleToolbar.performActionAt(ev.x - visibleToolbar.left, ev.y - visibleToolbar.top)
-        ) {
-            mode = TouchMode.Idle
-            activePointerId = MotionEvent.INVALID_POINTER_ID
-            return
-        }
         val wasIdleTap = mode == TouchMode.ContentPan && !didPanSinceDown && editMode == EditMode.View
         val wasFrameTap = mode == TouchMode.FrameMove &&
             abs(ev.rawX - downRawX) <= touchSlop && abs(ev.rawY - downRawY) <= touchSlop
@@ -856,6 +971,7 @@ class FloatingItemView(
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
             wm.updateViewLayout(this, params)
         }
+        placeControls()
     }
 
     private fun span(ev: MotionEvent): Float {
@@ -866,7 +982,15 @@ class FloatingItemView(
     }
 
     private fun focus(ev: MotionEvent): Pair<Float, Float> {
-        if (ev.pointerCount < 2) return ev.x to ev.y
-        return ((ev.getX(0) + ev.getX(1)) / 2f) to ((ev.getY(0) + ev.getY(1)) / 2f)
+        val x = if (ev.pointerCount < 2) ev.x else (ev.getX(0) + ev.getX(1)) / 2f
+        val y = if (ev.pointerCount < 2) ev.y else (ev.getY(0) + ev.getY(1)) / 2f
+        return inContent(x, y)
+    }
+
+    /** The content is drawn mirrored and turned around the middle of the frame, so a point is taken back the same way. */
+    private fun inContent(x: Float, y: Float): Pair<Float, Float> {
+        val across = x - width / 2f
+        val (dx, dy) = unrotate(if (item.display.mirrored) -across else across, y - height / 2f, contentRotation)
+        return (dx + width / 2f) to (dy + height / 2f)
     }
 }

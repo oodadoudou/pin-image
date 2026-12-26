@@ -1,5 +1,6 @@
 package app.pinimage.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -7,37 +8,29 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,330 +39,294 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.pinimage.R
-import app.pinimage.util.rememberBitmap
-import app.pinimage.util.rememberPdfThumbnail
-import app.pinimage.util.rememberEpubThumbnail
+import app.pinimage.data.Group
+import app.pinimage.data.LibraryMetadataStore
+import app.pinimage.float.MediaKind
+import app.pinimage.float.Pins
+import app.pinimage.update.Release
+import app.pinimage.update.UpdateState
+import app.pinimage.util.rememberThumbnail
+
+class HomeActions(
+    val allowOverlay: () -> Unit,
+    val toggleCapture: () -> Unit,
+    val setPinsShown: (Boolean) -> Unit,
+    val addImage: () -> Unit,
+    val addFile: () -> Unit,
+    val toggle: (String) -> Unit,
+    val remove: (Set<String>) -> Unit,
+    val pin: (List<String>) -> Unit,
+    val showGroup: (String?) -> Unit,
+    val createGroup: (String) -> String,
+    val renameGroup: (String, String) -> Unit,
+    val deleteGroup: (String) -> Unit,
+    val moveTo: (Set<String>, String?) -> Unit,
+    val update: (Release) -> Unit,
+    val retryUpdate: () -> Unit,
+)
 
 @Composable
 fun HomeScreen(
-    padding: PaddingValues,
-    recent: List<String>,
-    hasOverlayPermission: Boolean,
-    hasAccessibility: Boolean,
-    hasNotificationPermission: Boolean,
-    onRequestOverlay: () -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onRequestNotifications: () -> Unit,
-    onPickAndPin: () -> Unit,
-    onPickPdf: () -> Unit,
-    onPickEpub: () -> Unit,
-    onStartFloatService: () -> Unit,
-    onPinRecent: (String) -> Unit,
-    onDeleteRecents: (Set<String>) -> Unit,
+    library: List<String>,
+    groups: List<Group>,
+    group: Group?,
+    pins: Pins,
+    hasPins: Boolean,
+    metadata: LibraryMetadataStore,
+    canOverlay: Boolean,
+    captureOn: Boolean,
+    update: UpdateState,
+    actions: HomeActions,
 ) {
-    var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
-    var pendingDelete by remember { mutableStateOf<Set<String>?>(null) }
-
-    LaunchedEffect(recent) {
-        selected = selected.intersect(recent.toSet())
-        if (selectionMode && selected.isEmpty()) selectionMode = false
+    var removing by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var moving by remember { mutableStateOf(false) }
+    var names by remember { mutableIntStateOf(0) }
+    val items = remember(library, group) {
+        val members = group?.uris?.toSet()
+        if (members == null) library else library.filter { it in members }
     }
+    val grid = rememberLazyGridState()
 
-    Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(112.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 24.dp),
-            modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    Text(stringResource(R.string.home_title), style = MaterialTheme.typography.headlineLarge)
-                    Text(
-                        stringResource(R.string.home_subtitle),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    SectionLabel(stringResource(R.string.quick_actions))
-                    InsetCard {
-                        Spacer(Modifier.height(14.dp))
-                        Button(
-                            onClick = onStartFloatService,
-                            enabled = hasOverlayPermission,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(13.dp),
-                        ) { Text(stringResource(R.string.show_floating_control)) }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = onPickAndPin,
-                            enabled = hasOverlayPermission,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(13.dp),
-                            border = ButtonDefaults.outlinedButtonBorder(enabled = hasOverlayPermission),
-                        ) { Text(stringResource(R.string.pick_image_and_pin)) }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = onPickPdf,
-                            enabled = hasOverlayPermission,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(13.dp),
-                            border = ButtonDefaults.outlinedButtonBorder(enabled = hasOverlayPermission),
-                        ) { Text(stringResource(R.string.pick_pdf_and_pin)) }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = onPickEpub,
-                            enabled = hasOverlayPermission,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(13.dp),
-                            border = ButtonDefaults.outlinedButtonBorder(enabled = hasOverlayPermission),
-                        ) { Text(stringResource(R.string.pick_epub_and_pin)) }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    SectionLabel(stringResource(R.string.permissions))
-                    InsetCard {
-                        PermissionRow(stringResource(R.string.permission_overlay), stringResource(R.string.permission_overlay_detail), hasOverlayPermission, stringResource(R.string.grant), onRequestOverlay)
-                        InsetDivider()
-                        PermissionRow(stringResource(R.string.permission_accessibility), stringResource(R.string.permission_accessibility_detail), hasAccessibility, stringResource(R.string.enable), onOpenAccessibility)
-                        InsetDivider()
-                        PermissionRow(stringResource(R.string.permission_notifications), stringResource(R.string.permission_notifications_detail), hasNotificationPermission, stringResource(R.string.grant), onRequestNotifications)
-                    }
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (selectionMode) stringResource(R.string.selected_count, selected.size) else stringResource(R.string.recent_pins),
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    if (selectionMode) {
-                        TextButton(enabled = selected.isNotEmpty(), onClick = { pendingDelete = selected }) {
-                            Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
-                        }
-                        TextButton(onClick = { selectionMode = false; selected = emptySet() }) {
-                            Text(stringResource(R.string.cancel))
-                        }
-                    }
-                }
-            }
-            if (recent.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    InsetCard {
-                        Text(
-                            stringResource(R.string.recent_empty),
-                            modifier = Modifier.padding(vertical = 20.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    LaunchedEffect(items) { selected = selected.intersect(items.toSet()) }
+    // The grid holds on to what it shows, so new files would arrive above it, out of sight.
+    val newest = items.firstOrNull()
+    LaunchedEffect(newest, group?.id) { grid.scrollToItem(0) }
+    BackHandler(selected.isNotEmpty()) { selected = emptySet() }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val narrow = maxWidth < 480.dp
+        val side = if (narrow) 16.dp else 24.dp
+        Column(Modifier.fillMaxSize()) {
+            if (selected.isEmpty()) {
+                ScreenHeader(stringResource(R.string.tab_home), Modifier.padding(horizontal = side)) {
+                    UpdateAction(update, narrow, actions.update)
+                    if (hasPins) {
+                        val shown = pins.shown.isNotEmpty()
+                        IconAction(
+                            if (shown) R.drawable.ic_eye_off else R.drawable.ic_eye,
+                            stringResource(if (shown) R.string.hide_pins else R.string.show_pins),
+                            onClick = { actions.setPinsShown(!shown) },
                         )
                     }
+                    IconAction(R.drawable.ic_capture, stringResource(R.string.capture_button), actions.toggleCapture, on = captureOn)
+                    IconAction(R.drawable.ic_file, stringResource(R.string.add_file), actions.addFile)
+                    Spacer(Modifier.size(4.dp))
+                    MainAction(R.drawable.ic_plus, stringResource(R.string.add_image), actions.addImage, showLabel = !narrow)
                 }
             } else {
-                items(recent, key = { it }) { uri ->
-                    RecentThumb(
-                        uri = uri,
-                        selected = uri in selected,
-                        selectionMode = selectionMode,
-                        onClick = { if (selectionMode) selected = if (uri in selected) selected - uri else selected + uri },
-                        onDoubleClick = {
-                            if (selectionMode) selected = if (uri in selected) selected - uri else selected + uri else onPinRecent(uri)
-                        },
-                        onDeleteThis = { pendingDelete = setOf(uri) },
-                        onSelectMultiple = { selectionMode = true; selected = selected + uri },
-                    )
+                ScreenHeader(if (narrow) "${selected.size}" else stringResource(R.string.selected_count, selected.size), Modifier.padding(horizontal = side)) {
+                    IconAction(R.drawable.ic_pin, stringResource(R.string.pin), { actions.pin(items.filter { it in selected }); selected = emptySet() })
+                    IconAction(R.drawable.ic_group, stringResource(R.string.move_to_group), { moving = true })
+                    IconAction(R.drawable.ic_rename, stringResource(R.string.rename), { renaming = selected.first() }, enabled = selected.size == 1)
+                    IconAction(R.drawable.ic_trash, stringResource(R.string.remove), { removing = true })
+                    IconAction(R.drawable.ic_close, stringResource(R.string.cancel), { selected = emptySet() })
+                }
+            }
+            if (!canOverlay) Notice(stringResource(R.string.allow_overlay), stringResource(R.string.allow), side, actions.allowOverlay)
+            // A failed check on its own stays in the settings: nothing was lost by it.
+            if (update is UpdateState.Failed && update.release != null) {
+                Notice(stringResource(update.problem.message), stringResource(R.string.retry), side, actions.retryUpdate)
+            }
+            if (library.isNotEmpty() || groups.isNotEmpty()) GroupRow(groups, group, side, actions)
+            if (items.isEmpty()) {
+                EmptyState(R.drawable.ic_image, stringResource(R.string.library_empty), Modifier.fillMaxSize().padding(bottom = 60.dp))
+            } else {
+                LazyVerticalGrid(
+                    state = grid,
+                    columns = GridCells.Adaptive(if (narrow) 100.dp else 168.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 16.dp),
+                    contentPadding = PaddingValues(start = side, end = side, top = 4.dp, bottom = 24.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(items, key = { it }) { uri ->
+                        LibraryItem(
+                            uri = uri,
+                            name = remember(uri, names) { metadata.displayName(uri) },
+                            kind = rememberKind(uri, metadata),
+                            pinned = uri in pins.shown,
+                            selected = if (selected.isEmpty()) null else uri in selected,
+                            onClick = {
+                                if (selected.isEmpty()) actions.toggle(uri)
+                                else selected = if (uri in selected) selected - uri else selected + uri
+                            },
+                            onLongClick = { selected = selected + uri },
+                        )
+                    }
                 }
             }
         }
     }
 
-    pendingDelete?.let { targets ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    if (targets.size == 1) stringResource(R.string.delete_recent_one_title)
-                    else stringResource(R.string.delete_recent_many_title, targets.size),
-                )
+    if (removing) {
+        ConfirmDialog(
+            title = if (selected.size == 1) stringResource(R.string.remove_one_title) else stringResource(R.string.remove_many_title, selected.size),
+            confirm = stringResource(R.string.remove),
+            danger = true,
+            onConfirm = { actions.remove(selected); selected = emptySet(); removing = false },
+            onDismiss = { removing = false },
+        ) { Text(stringResource(R.string.remove_message), style = MaterialTheme.typography.bodyMedium) }
+    }
+    renaming?.let { uri ->
+        NameDialog(
+            title = stringResource(R.string.rename),
+            start = metadata.displayName(uri),
+            onDone = { metadata.rename(uri, it); names++; renaming = null; selected = emptySet() },
+            onDismiss = { renaming = null },
+        )
+    }
+    if (moving) {
+        MoveDialog(
+            groups = groups,
+            current = groups.firstOrNull { it.uris.containsAll(selected) }?.id,
+            onMove = { target, newName ->
+                actions.moveTo(selected, newName?.let(actions.createGroup) ?: target)
+                moving = false
+                selected = emptySet()
             },
-            text = { Text(stringResource(R.string.delete_recent_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDeleteRecents(targets)
-                    selected = selected - targets
-                    selectionMode = false
-                    pendingDelete = null
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) } },
+            onDismiss = { moving = false },
         )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecentThumb(
-    uri: String,
-    selected: Boolean,
-    selectionMode: Boolean,
-    onClick: () -> Unit,
-    onDoubleClick: () -> Unit,
-    onDeleteThis: () -> Unit,
-    onSelectMultiple: () -> Unit,
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val metadata = remember { app.pinimage.data.LibraryMetadataStore(context) }
-    val mediaKind = remember(uri) {
-        metadata.mediaKind(uri) ?: when {
-            app.pinimage.util.PersistentImageStore.isPdf(context, android.net.Uri.parse(uri)) -> app.pinimage.float.MediaKind.Pdf
-            app.pinimage.util.PersistentImageStore.isEpub(context, android.net.Uri.parse(uri)) -> app.pinimage.float.MediaKind.Epub
-            else -> app.pinimage.float.MediaKind.Image
+private fun Notice(text: String, action: String, side: Dp, onAction: () -> Unit) {
+    Card(Modifier.padding(horizontal = side).padding(bottom = 12.dp), PaddingValues(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(end = 12.dp))
+            SideAction(action, onAction)
         }
     }
-    val isPdf = mediaKind == app.pinimage.float.MediaKind.Pdf
-    val isEpub = mediaKind == app.pinimage.float.MediaKind.Epub
-    var displayName by remember(uri) { mutableStateOf(metadata.displayName(uri)) }
-    val bmp = when (mediaKind) {
-        app.pinimage.float.MediaKind.Pdf -> rememberPdfThumbnail(uri)
-        app.pinimage.float.MediaKind.Epub -> rememberEpubThumbnail(uri)
-        app.pinimage.float.MediaKind.Image -> rememberBitmap(uri)
+}
+
+@Composable
+private fun UpdateAction(state: UpdateState, narrow: Boolean, onUpdate: (Release) -> Unit) {
+    when (state) {
+        is UpdateState.Available ->
+            if (narrow) IconAction(R.drawable.ic_update, stringResource(R.string.update_to, state.release.version), { onUpdate(state.release) }, tint = MaterialTheme.colorScheme.primary)
+            else SideAction(stringResource(R.string.update_to, state.release.version), { onUpdate(state.release) }, R.drawable.ic_update)
+        is UpdateState.Downloading -> Text(
+            stringResource(R.string.percent_value, (state.progress * 100).toInt()),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        else -> Unit
     }
-    var menuExpanded by remember { mutableStateOf(false) }
-    var renameDialog by remember { mutableStateOf(false) }
-    var renameValue by remember(uri) { mutableStateOf(displayName) }
-    val shape = RoundedCornerShape(14.dp)
-    Column(modifier = Modifier.fillMaxWidth()) {
+}
+
+@Composable
+private fun rememberKind(uri: String, metadata: LibraryMetadataStore): MediaKind {
+    val context = LocalContext.current
+    return remember(uri) {
+        val parsed = android.net.Uri.parse(uri)
+        metadata.mediaKind(uri) ?: when {
+            app.pinimage.util.PersistentImageStore.isPdf(context, parsed) -> MediaKind.Pdf
+            app.pinimage.util.PersistentImageStore.isEpub(context, parsed) -> MediaKind.Epub
+            else -> MediaKind.Image
+        }
+    }
+}
+
+/** [selected] is null while nothing is being selected. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryItem(
+    uri: String,
+    name: String,
+    kind: MediaKind,
+    pinned: Boolean,
+    selected: Boolean?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val picture by rememberThumbnail(uri, kind)
+    val shape = MaterialTheme.shapes.small
+    val haptics = LocalHapticFeedback.current
+    val marked = selected == true || (selected == null && pinned)
+    Column(Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.surface)
-                .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+                .border(if (marked) 2.dp else 1.dp, if (marked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
+                .semantics { contentDescription = name; this.selected = marked }
                 .combinedClickable(
                     onClick = onClick,
-                    onDoubleClick = onDoubleClick,
-                    onLongClick = { if (selectionMode) onClick() else menuExpanded = true },
+                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() },
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (bmp != null) {
+            val image = picture
+            if (image != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = displayName,
-                    contentScale = if (isPdf || isEpub) ContentScale.Fit else ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    image.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = if (kind == MediaKind.Image) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(if (marked) 2.dp else 1.dp),
                 )
-                if (isPdf || isEpub) {
-                    Box(
-                        modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) { Text(if (isPdf) "PDF" else "EPUB", color = Color.White, style = MaterialTheme.typography.labelSmall) }
-                }
-            } else {
-                Text(when { isPdf -> "PDF"; isEpub -> "EPUB"; else -> "…" }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (kind != MediaKind.Image) {
+                Icon(
+                    painterResource(if (kind == MediaKind.Pdf) R.drawable.ic_file else R.drawable.ic_book),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(32.dp),
+                )
             }
-            if (selected) {
-                Box(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(7.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                ) { Text("✓", color = Color.White, style = MaterialTheme.typography.labelLarge) }
+            if (kind != MediaKind.Image) {
+                Text(
+                    if (kind == MediaKind.Pdf) "PDF" else "EPUB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorResource(R.color.icon),
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.rename)) },
-                    onClick = {
-                        menuExpanded = false
-                        renameValue = displayName
-                        renameDialog = true
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.delete_this_pin), color = MaterialTheme.colorScheme.error) },
-                    onClick = { menuExpanded = false; onDeleteThis() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.select_multiple)) },
-                    onClick = { menuExpanded = false; onSelectMultiple() },
-                )
+            when {
+                selected != null -> Mark(if (selected) R.drawable.ic_check else null, Modifier.align(Alignment.TopEnd))
+                pinned -> Mark(R.drawable.ic_pin, Modifier.align(Alignment.TopEnd))
             }
         }
         Text(
-            text = displayName,
+            name,
             style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-        )
-    }
-    if (renameDialog) {
-        AlertDialog(
-            onDismissRequest = { renameDialog = false },
-            shape = RoundedCornerShape(22.dp),
-            title = { Text(stringResource(R.string.rename_file)) },
-            text = {
-                OutlinedTextField(
-                    value = renameValue,
-                    onValueChange = { renameValue = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.file_name)) },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = renameValue.isNotBlank(),
-                    onClick = {
-                        metadata.rename(uri, renameValue)
-                        displayName = renameValue.trim()
-                        renameDialog = false
-                    },
-                ) { Text(stringResource(R.string.done)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameDialog = false }) { Text(stringResource(R.string.cancel)) }
-            },
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp).height(18.dp),
         )
     }
 }
 
 @Composable
-private fun PermissionRow(
-    title: String,
-    detail: String,
-    granted: Boolean,
-    actionLabel: String,
-    onAction: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun Mark(icon: Int?, modifier: Modifier) {
+    Box(
+        modifier = modifier
+            .padding(8.dp)
+            .size(24.dp)
+            .background(if (icon == null) Color.Black.copy(alpha = 0.25f) else MaterialTheme.colorScheme.primary, CircleShape)
+            .border(1.5.dp, Color.White, CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        if (granted) {
-            Text(stringResource(R.string.ready), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-        } else {
-            TextButton(onClick = onAction) { Text(actionLabel) }
-        }
+        if (icon != null) Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(15.dp))
     }
 }

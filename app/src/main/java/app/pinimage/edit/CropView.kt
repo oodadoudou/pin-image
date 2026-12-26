@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import app.pinimage.R
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -26,12 +27,12 @@ class CropView(context: Context) : View(context) {
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val dimPaint = Paint().apply { color = 0x99000000.toInt() }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF67D5FF.toInt()
+        color = context.getColor(R.color.accent)
         style = Paint.Style.STROKE
-        strokeWidth = 3f.dp
+        strokeWidth = 2f.dp
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF67D5FF.toInt()
+        color = context.getColor(R.color.accent)
         style = Paint.Style.FILL
     }
     private val handleOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -56,16 +57,16 @@ class CropView(context: Context) : View(context) {
         if (resetCrop || oldImage.isEmpty) {
             resetCropToImage()
         } else {
-            val left = (oldCrop.left - oldImage.left) / oldImage.width()
-            val top = (oldCrop.top - oldImage.top) / oldImage.height()
-            val right = (oldCrop.right - oldImage.left) / oldImage.width()
-            val bottom = (oldCrop.bottom - oldImage.top) / oldImage.height()
-            cropRect.set(
-                imageRect.left + left * imageRect.width(), imageRect.top + top * imageRect.height(),
-                imageRect.left + right * imageRect.width(), imageRect.top + bottom * imageRect.height(),
-            )
+            keepCrop(oldImage, oldCrop)
         }
         invalidate()
+    }
+
+    /** The same part of the picture, now that the picture lies somewhere else. */
+    private fun keepCrop(oldImage: RectF, oldCrop: RectF) = Matrix().run {
+        setRectToRect(oldImage, imageRect, Matrix.ScaleToFit.FILL)
+        mapRect(cropRect, oldCrop)
+        cropRect.intersect(imageRect)
     }
 
     fun setAspect(value: Float) {
@@ -89,7 +90,12 @@ class CropView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (bitmap != null) layoutImage()
+        if (bitmap == null) return
+        val oldImage = RectF(imageRect)
+        val oldCrop = RectF(cropRect)
+        layoutImage()
+        if (!oldImage.isEmpty && !oldCrop.isEmpty) keepCrop(oldImage, oldCrop)
+        mode = Mode.None
     }
 
     private fun layoutImage() {
@@ -235,8 +241,8 @@ class CropView(context: Context) : View(context) {
     private fun moveCrop(dx: Float, dy: Float) {
         val w = cropRect.width()
         val h = cropRect.height()
-        var left = (cropRect.left + dx).coerceIn(imageRect.left, imageRect.right - w)
-        var top = (cropRect.top + dy).coerceIn(imageRect.top, imageRect.bottom - h)
+        var left = (cropRect.left + dx).coerceIn(imageRect.left, (imageRect.right - w).coerceAtLeast(imageRect.left))
+        var top = (cropRect.top + dy).coerceIn(imageRect.top, (imageRect.bottom - h).coerceAtLeast(imageRect.top))
         cropRect.set(left, top, left + w, top + h)
     }
 

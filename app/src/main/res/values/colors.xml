@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The look the Dodo apps share. Views and Compose both read these. -->
+    <color name="background">#F7F6F5</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="selected">#F1EFEE</color>
+    <color name="text">#0F1319</color>
+    <color name="icon">#5C6064</color>
+    <color name="muted">#74787B</color>
+    <color name="border">#E8E5E3</color>
+    <color name="field">#E4E1DF</color>
+    <color name="canvas">#EBE8E5</color>
+    <color name="accent">#E08D69</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="danger">#D14A3C</color>
+    <color name="shade">#2E0F1319</color>
+</resources>

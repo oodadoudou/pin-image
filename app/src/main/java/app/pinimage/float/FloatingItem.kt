@@ -15,6 +15,8 @@ data class FloatingItem(
     val content: ContentTransform = ContentTransform(),
     val display: DisplayProps = DisplayProps(),
     val state: LockState = LockState.Unlocked,
+    /** Touches go to whatever lies under the pin. */
+    val passThrough: Boolean = false,
 )
 
 @Serializable
@@ -45,6 +47,8 @@ data class DisplayProps(
     val opacity: Float = 1f,
     val zIndex: Int = 0,
     val borderStyle: PinBorderStyle = PinBorderStyle.Hairline,
+    val mirrored: Boolean = false,
+    val grey: Boolean = false,
 )
 
 @Serializable

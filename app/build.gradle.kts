@@ -24,8 +24,10 @@ android {
         applicationId = "app.pinimage"
         minSdk = 30
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        // `-PtestVersion=…` builds a newer copy for the update tests.
+        versionName = providers.gradleProperty("testVersion").getOrElse("1.1.0")
+        versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
+        buildConfigField("String", "UPDATE_FEED", "\"https://api.github.com/repos/oodadoudou/pin-image/releases/latest\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -56,8 +58,22 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            // `-PupdateFeed=…` points the update tests at a release page on this computer.
+            providers.gradleProperty("updateFeed").orNull?.let { buildConfigField("String", "UPDATE_FEED", "\"$it\"") }
+        }
         getByName("release") {
             signingConfigs.findByName("release")?.let { signingConfig = it }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+        // The release build beside the installed app, for checks on a real device.
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -73,7 +89,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.datastore:datastore-preferences:1.1.1")

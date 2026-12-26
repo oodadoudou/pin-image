@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import app.pinimage.MainActivity
@@ -40,6 +41,9 @@ class FloatService : Service() {
     private var allVisible = true
     private var restoreJob: Job? = null
 
+    /** Without it no window can be put on the screen, and Android ends an app that tries. */
+    private val allowed: Boolean get() = Settings.canDrawOverlays(this)
+
     private lateinit var container: app.pinimage.data.AppContainer
     private lateinit var pdfReadingProgress: app.pinimage.data.PdfReadingProgressStore
 
@@ -53,37 +57,55 @@ class FloatService : Service() {
         FloatingDp.init(this)
         startForeground(NOTIF_ID, buildNotification())
         restoreJob = restoreFromRepository()
+        scope.launch { FloatController.covered.collect(::setCovered) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!allowed) return keepWithoutShowing(intent, startId)
         when (intent?.action) {
             ACTION_PIN_URI -> pinUri(intent.getStringExtra(EXTRA_URI) ?: return START_STICKY)
+            ACTION_PIN_ALL -> pinAll(intent.getStringArrayListExtra(EXTRA_URI).orEmpty())
             ACTION_CLOSE_ALL -> closeAll()
             ACTION_HIDE_ALL -> setAllVisible(false)
             ACTION_SHOW_ALL -> setAllVisible(true)
-            ACTION_SCREENSHOT -> Unit // handled by accessibility service directly
-            ACTION_STOP -> {
-                closeAll()
-                stopSelf()
-            }
+            ACTION_TOGGLE_URI -> toggleUri(intent.getStringExtra(EXTRA_URI) ?: return START_STICKY)
         }
         return START_STICKY
     }
 
-    override fun onDestroy() {
+    /** The file still goes into the library; the pins wait for the permission. */
+    private fun keepWithoutShowing(intent: Intent?, startId: Int): Int {
+        closeWindows()
+        val uri = intent?.getStringExtra(EXTRA_URI)
+        if (uri != null) android.widget.Toast.makeText(this, R.string.overlay_needed, android.widget.Toast.LENGTH_LONG).show()
+        scope.launch {
+            if (uri != null && intent.action == ACTION_PIN_URI) container.library.add(uri)
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun closeWindows() {
         views.forEach { (id, view) ->
+            view.release()
             runCatching { wm.removeView(view) }
             ViewRegistry.unregister(id)
         }
         views.clear()
+        publish()
+    }
+
+    override fun onDestroy() {
+        closeWindows()
         scope.cancel()
         super.onDestroy()
     }
 
     private fun restoreFromRepository(): Job = scope.launch {
+            if (!allowed) return@launch
             val settings = container.settings.snapshot.first()
             val items = container.floatingItems.items.first().sortedBy { it.display.zIndex }.map { item ->
-                val stableUri = app.pinimage.util.PersistentImageStore.ensurePersistent(this@FloatService, item.imageUri)
+                val stableUri = app.pinimage.util.PersistentImageStore.ensurePersistent(this@FloatService, item.imageUri, arranged = true)
                 val detectedKind = if (app.pinimage.util.PersistentImageStore.isPdf(this@FloatService, android.net.Uri.parse(stableUri))) {
                     MediaKind.Pdf
                 } else if (app.pinimage.util.PersistentImageStore.isEpub(this@FloatService, android.net.Uri.parse(stableUri))) {
@@ -102,74 +124,114 @@ class FloatService : Service() {
             }
     }
 
+    /** From the library: puts a file on the screen, shows it again if it was hidden, or takes it away. */
+    private fun toggleUri(uri: String) {
+        // Asked while the pins of last time are still coming back: this one was not on the screen yet.
+        val returning = restoreJob?.isActive == true
+        scope.launch {
+            restoreJob?.join()
+            val pinned = views.filterValues { it.originalItem.imageUri == uri }
+            when {
+                pinned.isEmpty() -> pinUri(uri)
+                returning -> Unit
+                pinned.values.any { it.visibility == View.GONE } -> {
+                    pinned.values.forEach { it.visibility = View.VISIBLE }
+                    publish()
+                }
+                else -> pinned.keys.toList().forEach(::removeItem)
+            }
+        }
+    }
+
+    private fun publish() {
+        balanceThrough()
+        FloatController.publish(
+            Pins(
+                shown = views.values.filter { it.visibility != View.GONE }.map { it.originalItem.imageUri }.toSet(),
+                hidden = views.values.filter { it.visibility == View.GONE }.map { it.originalItem.imageUri }.toSet(),
+            ),
+        )
+    }
+
+    private fun balanceThrough() {
+        val through = views.values.filter { it.originalItem.passThrough && it.visibility == View.VISIBLE }.associateWith { it.shownFrame() }
+        through.forEach { (view, frame) ->
+            view.throughLayers = through.values.count { frame != null && it != null && frame.overlaps(it) }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        views.values.forEach { it.post(it::placeControls) }
+        views.values.firstOrNull()?.post(::balanceThrough)
+    }
+
+    private fun cannotRead() = android.widget.Toast.makeText(this, R.string.cannot_open, android.widget.Toast.LENGTH_SHORT).show()
+
     private fun pinUri(uri: String) {
         scope.launch {
             restoreJob?.join()
-            val sourceUri = android.net.Uri.parse(uri)
-            // Reopening a private library copy must not replace its saved original name with the
-            // generated storage filename (for example pdf_<hash>.pdf).
-            val originalName = container.libraryMetadata.storedDisplayName(uri)
-                ?: container.libraryMetadata.resolveOriginalName(sourceUri)
-            val mediaKind = if (app.pinimage.util.PersistentImageStore.isPdf(this@FloatService, sourceUri)) {
-                MediaKind.Pdf
-            } else if (app.pinimage.util.PersistentImageStore.isEpub(this@FloatService, sourceUri)) {
-                MediaKind.Epub
-            } else {
-                MediaKind.Image
-            }
-            val stableUri = app.pinimage.util.PersistentImageStore.ensurePersistent(this@FloatService, uri)
-            container.libraryMetadata.put(stableUri, originalName, mediaKind)
-            val (w, h) = computeDefaultFrameSize(stableUri, mediaKind)
-            val item = FloatingItem(
-                id = UUID.randomUUID().toString(),
-                imageUri = stableUri,
-                frame = FrameTransform(
-                    x = 40 + views.size * 24,
-                    y = 200 + views.size * 24,
-                    width = w,
-                    height = h,
-                ),
-                mediaKind = mediaKind,
-                content = if (mediaKind == MediaKind.Pdf || mediaKind == MediaKind.Epub) {
-                    pdfReadingProgress.get(stableUri) ?: ContentTransform()
-                } else {
-                    ContentTransform()
-                },
-                display = DisplayProps(opacity = container.settings.snapshot.first().defaultOpacity),
-            )
-            addWindowFor(
-                item,
-                restoreContentTransform = mediaKind != MediaKind.Image && pdfReadingProgress.get(stableUri) != null,
-            )
-            container.floatingItems.update { it + item }
-            container.recent.push(stableUri)
+            showPin(uri)
         }
+    }
+
+    /** Side by side. Those that are pinned already are only shown. */
+    private fun pinAll(uris: List<String>) {
+        scope.launch {
+            restoreJob?.join()
+            val (there, new) = uris.partition { uri -> views.values.any { it.originalItem.imageUri == uri } }
+            views.values.filter { it.originalItem.imageUri in there }.forEach { it.visibility = View.VISIBLE }
+            publish()
+            val sizes = new.map { uri -> computeDefaultFrameSize(uri, container.libraryMetadata.mediaKind(uri) ?: MediaKind.Image) }
+            val screen = wm.maximumWindowMetrics.bounds
+            val frames = spread(sizes, screen.width(), screen.height(), FIRST_TOP, PIN_GAP)
+            new.zip(frames).forEach { (uri, frame) -> showPin(uri, frame) }
+        }
+    }
+
+    private suspend fun showPin(uri: String, place: Box? = null) {
+        val (stableUri, mediaKind) = container.library.add(uri) ?: return cannotRead()
+        val frame = place ?: computeDefaultFrameSize(stableUri, mediaKind).let { (w, h) ->
+            // On the right, clear of the navigation beside the library.
+            Box((wm.maximumWindowMetrics.bounds.width() - w - PIN_GAP - views.size * 24).coerceAtLeast(0), FIRST_TOP + views.size * 24, w, h)
+        }
+        val item = FloatingItem(
+            id = UUID.randomUUID().toString(),
+            imageUri = stableUri,
+            frame = FrameTransform(x = frame.x, y = frame.y, width = frame.width, height = frame.height),
+            mediaKind = mediaKind,
+            content = pdfReadingProgress.get(stableUri).takeIf { mediaKind != MediaKind.Image } ?: ContentTransform(),
+            display = DisplayProps(opacity = container.settings.snapshot.first().defaultOpacity),
+        )
+        addWindowFor(
+            item,
+            restoreContentTransform = mediaKind != MediaKind.Image && pdfReadingProgress.get(stableUri) != null,
+            // Someone who asks for a picture wants to see it, even while the others are hidden.
+            visible = true,
+        )
+        container.floatingItems.update { it + item }
     }
 
     private suspend fun computeDefaultFrameSize(uri: String, mediaKind: MediaKind): Pair<Int, Int> {
         val bounds = wm.maximumWindowMetrics.bounds
         val settings = container.settings.snapshot.first()
-        if (settings.rememberSize && settings.lastFrameWidth > 0 && settings.lastFrameHeight > 0) {
-            return settings.lastFrameWidth to settings.lastFrameHeight
-        }
-        val targetWidth = (bounds.width() * 0.30f).toInt()
-        val ratio = if (mediaKind == MediaKind.Pdf) {
-            withContext(Dispatchers.IO) {
+        val remembered = settings.rememberSize && settings.lastFrameWidth > 0 && settings.lastFrameHeight > 0
+        if (remembered && mediaKind != MediaKind.Image) return settings.lastFrameWidth to settings.lastFrameHeight
+        val ratio = when (mediaKind) {
+            MediaKind.Pdf -> withContext(Dispatchers.IO) {
                 PdfPageSource.open(this@FloatService, uri)?.use { source ->
                     source.pages.firstOrNull()?.let { it.width.toFloat() / it.height }
                 }
             } ?: 0.75f
-        } else if (mediaKind == MediaKind.Epub) {
-            0.72f
-        } else {
-            val bmp = withContext(Dispatchers.IO) { BitmapLoader.load(this@FloatService, uri) }
-            if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height else 1f
+            MediaKind.Epub -> 0.72f
+            MediaKind.Image -> withContext(Dispatchers.IO) { BitmapLoader.load(this@FloatService, uri) }
+                ?.let { it.width.toFloat() / it.height } ?: 1f
         }
-        val targetHeight = (targetWidth / ratio).toInt().coerceIn(200, bounds.height() / 2)
-        return targetWidth to targetHeight
+        val area = if (remembered) settings.lastFrameWidth.toFloat() * settings.lastFrameHeight else bounds.width() * bounds.height() * DEFAULT_AREA
+        return frameFor(ratio, area, (bounds.width() * MAX_SHARE).toInt(), (bounds.height() * MAX_SHARE).toInt())
     }
 
-    private fun addWindowFor(item: FloatingItem, restoreContentTransform: Boolean) {
+    private fun addWindowFor(item: FloatingItem, restoreContentTransform: Boolean, visible: Boolean = allVisible) {
         val view = FloatingItemView(this, item, scope, callbacks, restoreContentTransform)
         val params = WindowManager.LayoutParams(
             item.frame.width,
@@ -183,14 +245,26 @@ class FloatService : Service() {
             x = item.frame.x
             y = item.frame.y
         }
-        wm.addView(view, params)
-        view.visibility = if (allVisible) android.view.View.VISIBLE else android.view.View.GONE
+        try {
+            wm.addView(view, params)
+        } catch (error: RuntimeException) {
+            // The permission can be taken back at any moment.
+            android.util.Log.w("PinImage", "Cannot show a pin", error)
+            view.release()
+            return
+        }
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+        view.applyTouch()
         views[item.id] = view
         ViewRegistry.register(item.id, view)
+        raiseControls()
+        publish()
     }
 
     private fun updateItem(view: FloatingItemView, newItem: FloatingItem) {
+        val changed = view.originalItem.imageUri != newItem.imageUri || view.originalItem.passThrough != newItem.passThrough
         view.applyExternalUpdate(newItem)
+        if (changed) publish()
         if (newItem.mediaKind == MediaKind.Pdf || newItem.mediaKind == MediaKind.Epub) {
             pdfReadingProgress.put(newItem.imageUri, newItem.content)
         }
@@ -201,39 +275,55 @@ class FloatService : Service() {
 
     private fun removeItem(id: String) {
         val view = views[id] ?: return
+        view.release()
         try { wm.removeView(view) } catch (_: Exception) {}
         views.remove(id)
         ViewRegistry.unregister(id)
         container.floatingItems.update { list -> list.filterNot { it.id == id } }
         if (editModeViewId == id) editModeViewId = null
+        publish()
     }
 
     private fun closeAll() {
         views.keys.toList().forEach { removeItem(it) }
     }
 
+    /** Out of the way without counting as hidden, so nothing changes for the user afterwards. */
+    private fun setCovered(covered: Boolean) = views.values.filter { it.visibility != View.GONE }.forEach { view ->
+        if (covered) view.hideToolbar()
+        view.visibility = if (covered) View.INVISIBLE else View.VISIBLE
+    }
+
     private fun setAllVisible(visible: Boolean) {
         allVisible = visible
-        views.values.forEach { it.visibility = if (visible) android.view.View.VISIBLE else android.view.View.GONE }
+        views.values.forEach { view ->
+            if (!visible) view.hideToolbar()
+            view.visibility = if (visible) View.VISIBLE else View.GONE
+        }
+        publish()
     }
 
     private fun bringToFront(view: FloatingItemView) {
         val id = view.originalItem.id
         try { wm.removeView(view); wm.addView(view, view.layoutParams) } catch (_: Exception) {}
         views.remove(id); views[id] = view
+        raiseControls()
         persistOrder()
     }
+
+    private fun raiseControls() = views.values.forEach { it.raiseToolbar() }
 
     private fun sendToBack(view: FloatingItemView) {
         val id = view.originalItem.id
         val others = views.filter { it.key != id }
         try { wm.removeView(view) } catch (_: Exception) {}
         views.remove(id)
-        wm.addView(view, view.layoutParams)
+        try { wm.addView(view, view.layoutParams) } catch (_: Exception) {}
         views[id] = view
         others.forEach { (_, v) ->
             try { wm.removeView(v); wm.addView(v, v.layoutParams) } catch (_: Exception) {}
         }
+        raiseControls()
         persistOrder()
     }
 
@@ -281,8 +371,8 @@ class FloatService : Service() {
             return NotificationCompat.Action.Builder(0, label, pi).build()
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle(getString(R.string.notification_title))
+            .setSmallIcon(R.drawable.ic_pin)
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.notification_running))
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -300,10 +390,7 @@ class FloatService : Service() {
         override fun onClose(view: FloatingItemView) = removeItem(view.originalItem.id)
 
         override fun onEdit(view: FloatingItemView) {
-            if (view.originalItem.mediaKind != MediaKind.Image) {
-                android.widget.Toast.makeText(this@FloatService, R.string.pdf_edit_not_available, android.widget.Toast.LENGTH_SHORT).show()
-                return
-            }
+            if (!view.isImage) return
             // Launch the basic editor activity when it exists.
             val intent = Intent(this@FloatService, app.pinimage.edit.EditActivity::class.java).apply {
                 putExtra(app.pinimage.edit.EditActivity.EXTRA_URI, view.originalItem.imageUri)
@@ -324,12 +411,14 @@ class FloatService : Service() {
 
         override fun onDuplicate(view: FloatingItemView) = duplicate(view)
         override fun onHide(view: FloatingItemView) {
-            view.visibility = android.view.View.GONE
+            view.visibility = View.GONE
+            publish()
         }
         override fun onSave(view: FloatingItemView) {
             scope.launch {
                 val bmp = withContext(Dispatchers.IO) { BitmapLoader.load(this@FloatService, view.originalItem.imageUri) }
-                if (bmp != null) saveBitmapToGallery(this@FloatService, bmp, "PinImage")
+                val saved = bmp != null && saveBitmapToGallery(this@FloatService, bmp, "PinImage") != null
+                android.widget.Toast.makeText(this@FloatService, if (saved) R.string.exported else R.string.export_failed, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
         override fun onBringToFront(view: FloatingItemView) = bringToFront(view)
@@ -382,14 +471,18 @@ class FloatService : Service() {
         const val CHANNEL_ID = "pin_image_floating"
         const val NOTIF_ID = 1001
         const val ACTION_PIN_URI = "app.pinimage.action.PIN_URI"
+        const val ACTION_PIN_ALL = "app.pinimage.action.PIN_ALL"
         const val EXTRA_URI = "extra_uri"
         const val ACTION_PICK_REPLACE = "app.pinimage.action.PICK_REPLACE"
         const val EXTRA_TARGET_ITEM_ID = "extra_target_item_id"
         const val ACTION_CLOSE_ALL = "app.pinimage.action.CLOSE_ALL"
         const val ACTION_HIDE_ALL = "app.pinimage.action.HIDE_ALL"
         const val ACTION_SHOW_ALL = "app.pinimage.action.SHOW_ALL"
-        const val ACTION_SCREENSHOT = "app.pinimage.action.SCREENSHOT"
-        const val ACTION_STOP = "app.pinimage.action.STOP"
+        const val ACTION_TOGGLE_URI = "app.pinimage.action.TOGGLE_URI"
+        private const val FIRST_TOP = 200
+        private const val PIN_GAP = 40
+        private const val DEFAULT_AREA = 0.12f
+        private const val MAX_SHARE = 0.6f
 
         fun start(context: Context) {
             val intent = Intent(context, FloatService::class.java)
@@ -397,9 +490,19 @@ class FloatService : Service() {
             else context.startService(intent)
         }
 
-        fun pinUri(context: Context, uri: String) {
+        fun pinUri(context: Context, uri: String) = sendUri(context, ACTION_PIN_URI, uri)
+
+        fun pinAll(context: Context, uris: List<String>) {
+            context.startForegroundService(
+                Intent(context, FloatService::class.java).setAction(ACTION_PIN_ALL).putStringArrayListExtra(EXTRA_URI, ArrayList(uris)),
+            )
+        }
+
+        fun toggleUri(context: Context, uri: String) = sendUri(context, ACTION_TOGGLE_URI, uri)
+
+        private fun sendUri(context: Context, uriAction: String, uri: String) {
             val intent = Intent(context, FloatService::class.java).apply {
-                action = ACTION_PIN_URI
+                action = uriAction
                 putExtra(EXTRA_URI, uri)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)

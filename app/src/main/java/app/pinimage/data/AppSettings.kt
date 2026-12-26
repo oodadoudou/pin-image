@@ -25,18 +25,20 @@ class AppSettings(private val context: Context) {
         val defaultOpacity = floatPreferencesKey("default_opacity")
         val lastFrameWidth = intPreferencesKey("last_frame_width")
         val lastFrameHeight = intPreferencesKey("last_frame_height")
+        val autoUpdate = booleanPreferencesKey("auto_update")
     }
 
     data class Snapshot(
-        val instantPin: Boolean,
-        val rememberPosition: Boolean,
-        val rememberSize: Boolean,
-        val snapToEdge: Boolean,
-        val autoSaveScreenshot: Boolean,
-        val floatingButton: Boolean,
-        val defaultOpacity: Float,
-        val lastFrameWidth: Int,
-        val lastFrameHeight: Int,
+        val instantPin: Boolean = true,
+        val rememberPosition: Boolean = true,
+        val rememberSize: Boolean = true,
+        val snapToEdge: Boolean = true,
+        val autoSaveScreenshot: Boolean = false,
+        val floatingButton: Boolean = true,
+        val defaultOpacity: Float = 1f,
+        val lastFrameWidth: Int = 0,
+        val lastFrameHeight: Int = 0,
+        val autoUpdate: Boolean = true,
     )
 
     val snapshot: Flow<Snapshot> = context.dataStore.data.map { p ->
@@ -50,6 +52,7 @@ class AppSettings(private val context: Context) {
             defaultOpacity = p[Keys.defaultOpacity] ?: 1f,
             lastFrameWidth = p[Keys.lastFrameWidth] ?: 0,
             lastFrameHeight = p[Keys.lastFrameHeight] ?: 0,
+            autoUpdate = p[Keys.autoUpdate] ?: true,
         )
     }
 
@@ -60,6 +63,7 @@ class AppSettings(private val context: Context) {
     suspend fun setAutoSaveScreenshot(value: Boolean) = context.dataStore.edit { it[Keys.autoSaveScreenshot] = value }
     suspend fun setFloatingButton(value: Boolean) = context.dataStore.edit { it[Keys.floatingButton] = value }
     suspend fun setDefaultOpacity(value: Float) = context.dataStore.edit { it[Keys.defaultOpacity] = value }
+    suspend fun setAutoUpdate(value: Boolean) = context.dataStore.edit { it[Keys.autoUpdate] = value }
     suspend fun setLastFrameSize(width: Int, height: Int) = context.dataStore.edit {
         it[Keys.lastFrameWidth] = width
         it[Keys.lastFrameHeight] = height

@@ -1,28 +1,22 @@
 package app.pinimage.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,108 +37,77 @@ import app.pinimage.R
 import app.pinimage.board.Board
 import app.pinimage.board.BoardBackground
 import app.pinimage.board.contentBounds
-import app.pinimage.util.rememberBitmap
+import app.pinimage.float.MediaKind
+import app.pinimage.util.rememberThumbnail
 
 @Composable
-fun BoardListScreen(
-    padding: PaddingValues,
-    boards: List<Board>,
-    onCreate: () -> Unit,
-    onOpen: (Board) -> Unit,
-    onDelete: (Board) -> Unit,
-) {
-    var pendingDelete by remember { mutableStateOf<Board?>(null) }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .padding(horizontal = 20.dp)
-            .padding(top = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.boards_title), style = MaterialTheme.typography.headlineLarge)
-            Spacer(Modifier.weight(1f))
-            Button(onClick = onCreate, shape = RoundedCornerShape(13.dp), modifier = Modifier.height(44.dp)) {
-                Text("＋  ${stringResource(R.string.new_board)}")
+fun BoardListScreen(boards: List<Board>, onCreate: () -> Unit, onOpen: (Board) -> Unit, onDelete: (Board) -> Unit) {
+    var deleting by remember { mutableStateOf<Board?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val narrow = maxWidth < 480.dp
+        val side = if (narrow) 16.dp else 24.dp
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader(stringResource(R.string.tab_board), Modifier.padding(horizontal = side)) {
+                MainAction(R.drawable.ic_plus, stringResource(R.string.new_board), onCreate, showLabel = !narrow)
             }
-        }
-        if (boards.isEmpty()) {
-            InsetCard {
-                Text(stringResource(R.string.boards_empty_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp))
-                Text(
-                    stringResource(R.string.boards_empty_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
-                )
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 160.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 18.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(boards, key = { it.id }) { board ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpen(board) },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    ) {
-                        Column {
-                            BoardPreview(board, Modifier.aspectRatio(1.15f))
-                            Row(
-                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        if (board.name == "New Board") stringResource(R.string.new_board) else board.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        pluralStringResource(R.plurals.board_image_count, board.objects.size, board.objects.size),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                TextButton(onClick = { pendingDelete = board }) {
-                                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                    }
+            if (boards.isEmpty()) {
+                EmptyState(R.drawable.ic_board, stringResource(R.string.boards_empty), Modifier.fillMaxSize().padding(bottom = 60.dp))
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(if (narrow) 130.dp else 220.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (narrow) 12.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (narrow) 12.dp else 16.dp),
+                    contentPadding = PaddingValues(start = side, end = side, top = 4.dp, bottom = 24.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(boards, key = { it.id }) { board -> BoardCard(board, { onOpen(board) }, { deleting = board }) }
                 }
             }
         }
     }
-
-    pendingDelete?.let { board ->
-        val displayName = if (board.name == "New Board") stringResource(R.string.new_board) else board.name
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            shape = RoundedCornerShape(22.dp),
-            title = { Text(stringResource(R.string.delete_board_title, displayName)) },
-            text = { Text(stringResource(R.string.delete_board_message)) },
-            confirmButton = {
-                TextButton(onClick = { onDelete(board); pendingDelete = null }) {
-                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) } },
+    deleting?.let { board ->
+        ConfirmDialog(
+            title = stringResource(R.string.delete_board_title, board.title()),
+            confirm = stringResource(R.string.delete),
+            danger = true,
+            onConfirm = { onDelete(board); deleting = null },
+            onDismiss = { deleting = null },
         )
+    }
+}
+
+@Composable
+private fun Board.title(): String = if (name == "New Board") stringResource(R.string.new_board) else name
+
+@Composable
+private fun BoardCard(board: Board, onOpen: () -> Unit, onDelete: () -> Unit) {
+    Surface(
+        onClick = onOpen,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column {
+            BoardPreview(board, Modifier.aspectRatio(1.25f))
+            Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(board.title(), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        pluralStringResource(R.plurals.board_image_count, board.objects.size, board.objects.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconAction(R.drawable.ic_trash, stringResource(R.string.delete), onDelete, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
 @Composable
 private fun BoardPreview(board: Board, modifier: Modifier = Modifier) {
     val previewObjects = board.objects.sortedBy { it.zIndex }.takeLast(12)
-    val images = previewObjects.associate { it.id to rememberBitmap(it.imageUri)?.asImageBitmap() }
+    val images = previewObjects.associate { it.id to rememberThumbnail(it.imageUri, MediaKind.Image).value?.asImageBitmap() }
     Canvas(modifier = modifier.fillMaxWidth()) {
         val bounds = board.contentBounds()
         val scale = minOf(size.width / bounds.width, size.height / bounds.height)

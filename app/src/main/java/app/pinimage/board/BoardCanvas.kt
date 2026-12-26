@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import app.pinimage.R
 import app.pinimage.util.BitmapLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,21 +45,23 @@ class BoardCanvas(context: Context) : View(context) {
     private val backgroundPaint = Paint()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
+        color = context.getColor(R.color.accent)
         style = Paint.Style.STROKE
-        strokeWidth = 3f
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF1976D2.toInt()
+        color = context.getColor(R.color.accent)
         style = Paint.Style.FILL
     }
-    private val transformLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF1976D2.toInt()
+    private val handleEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 3f
     }
-    private val handleRadius = 14f
-    private val rotateHandleOffset = 46f
+
+    /** One dp on the screen, in board units: handles keep their size however far the board is zoomed out. */
+    private val unit: Float get() = resources.displayMetrics.density / viewMatrix.mapRadius(1f).coerceAtLeast(0.001f)
+    private val handleRadius: Float get() = 7f * unit
+    private val handleReach: Float get() = 22f * unit
+    private val rotateHandleOffset: Float get() = 34f * unit
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
@@ -82,13 +85,14 @@ class BoardCanvas(context: Context) : View(context) {
     private enum class TouchMode { Idle, Pan, Zoom, ObjectMove, ObjectResize, ObjectRotate, AwaitLongPress }
 
     init {
-        setBackgroundColor(0xFFE5E5EA.toInt())
+        setBackgroundColor(context.getColor(R.color.canvas))
         val initValues = FloatArray(9)
         viewMatrix.getValues(initValues)
     }
 
     fun setBoard(newBoard: Board) {
         board = newBoard
+        if (newBoard.objects.none { it.id == selectedId }) selectedId = null
         loadBitmaps()
         invalidate()
     }
@@ -166,17 +170,24 @@ class BoardCanvas(context: Context) : View(context) {
             canvas.rotate(obj.rotation)
             val w = obj.width
             val h = obj.height
+            selectionPaint.strokeWidth = 1.5f * unit
+            handleEdgePaint.strokeWidth = 1.5f * unit
             canvas.drawRect(-w / 2f, -h / 2f, w / 2f, h / 2f, selectionPaint)
-            canvas.drawCircle(-w / 2f, -h / 2f, handleRadius, handlePaint)
-            canvas.drawCircle(w / 2f, -h / 2f, handleRadius, handlePaint)
-            canvas.drawCircle(-w / 2f, h / 2f, handleRadius, handlePaint)
-            canvas.drawCircle(w / 2f, h / 2f, handleRadius, handlePaint)
-            canvas.drawLine(0f, -h / 2f, 0f, -h / 2f - rotateHandleOffset, transformLinePaint)
-            canvas.drawCircle(0f, -h / 2f - rotateHandleOffset, handleRadius * 1.15f, handlePaint)
+            canvas.drawLine(0f, -h / 2f, 0f, -h / 2f - rotateHandleOffset, selectionPaint)
+            drawHandle(canvas, -w / 2f, -h / 2f)
+            drawHandle(canvas, w / 2f, -h / 2f)
+            drawHandle(canvas, -w / 2f, h / 2f)
+            drawHandle(canvas, w / 2f, h / 2f)
+            drawHandle(canvas, 0f, -h / 2f - rotateHandleOffset)
             canvas.restoreToCount(save)
         }
 
         canvas.restore()
+    }
+
+    private fun drawHandle(canvas: Canvas, x: Float, y: Float) {
+        canvas.drawCircle(x, y, handleRadius, handlePaint)
+        canvas.drawCircle(x, y, handleRadius, handleEdgePaint)
     }
 
     private fun drawTransparencyPattern(canvas: Canvas, bounds: BoardContentBounds) {
@@ -239,7 +250,7 @@ class BoardCanvas(context: Context) : View(context) {
         val sin = Math.sin(rad).toFloat()
         val rx = localX * cos - localY * sin
         val ry = localX * sin + localY * cos
-        val range = handleRadius * 2.5f
+        val range = handleReach
         var mask = 0
         if (abs(rx + obj.width / 2f) <= range) mask = mask or 1
         if (abs(rx - obj.width / 2f) <= range) mask = mask or 2
@@ -254,7 +265,7 @@ class BoardCanvas(context: Context) : View(context) {
         val rad = Math.toRadians(-obj.rotation.toDouble())
         val rx = localX * Math.cos(rad).toFloat() - localY * Math.sin(rad).toFloat()
         val ry = localX * Math.sin(rad).toFloat() + localY * Math.cos(rad).toFloat()
-        return hypot(rx, ry + obj.height / 2f + rotateHandleOffset) <= handleRadius * 2.5f
+        return hypot(rx, ry + obj.height / 2f + rotateHandleOffset) <= handleReach
     }
 
     private fun handleDown(ev: MotionEvent) {

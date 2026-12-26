@@ -2,6 +2,7 @@ package app.pinimage.util
 
 import android.content.Context
 import android.net.Uri
+import app.pinimage.float.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -11,23 +12,47 @@ import java.util.UUID
 
 /** Keeps app-generated images outside cache so persisted pins remain valid. */
 object PersistentImageStore {
-    private fun directory(context: Context): File = File(context.filesDir, "pin_images").apply { mkdirs() }
+    internal fun directory(context: Context): File = File(context.filesDir, "pin_images").apply { mkdirs() }
 
     fun createFile(context: Context, prefix: String, extension: String = "png"): File =
         File(directory(context), "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID()}.$extension")
 
-    suspend fun ensurePersistent(context: Context, rawUri: String): String = withContext(Dispatchers.IO) {
+    /** The app's own file behind [uri], or null when it points anywhere else. */
+    fun fileOf(context: Context, uri: String): File? {
+        val path = Uri.parse(uri).takeIf { it.scheme == "file" }?.path ?: return null
+        val name = File(path).name
+        return File(directory(context), name).takeIf { it.canonicalPath == File(path).canonicalPath }
+    }
+
+    fun kindOf(context: Context, uri: Uri): MediaKind = when {
+        isPdf(context, uri) -> MediaKind.Pdf
+        isEpub(context, uri) -> MediaKind.Epub
+        else -> MediaKind.Image
+    }
+
+    /** Pictures named this way are shown the way up the camera noted. Older copies keep the look they were arranged with. */
+    fun honoursCamera(file: File): Boolean = file.name.startsWith(UPRIGHT)
+
+    private const val UPRIGHT = "image_"
+
+    /** [arranged]: the picture already has its place and shape on a board or in a pin. */
+    suspend fun ensurePersistent(context: Context, rawUri: String, arranged: Boolean = false): String = withContext(Dispatchers.IO) {
+        if (fileOf(context, rawUri) != null) return@withContext rawUri
         val uri = Uri.parse(rawUri)
         val extension = when {
             isPdf(context, uri) -> "pdf"
             isEpub(context, uri) -> "epub"
             else -> "png"
         }
-        val persistentRoot = directory(context).canonicalFile
+        // The same file added twice is stored once.
+        val stored = when {
+            extension != "png" -> extension
+            arranged -> null
+            else -> UPRIGHT.removeSuffix("_")
+        }
         if (uri.scheme == "file") {
             val source = File(uri.path ?: return@withContext rawUri)
             val canonicalSource = runCatching { source.canonicalFile }.getOrNull() ?: return@withContext rawUri
-            if (canonicalSource.toPath().startsWith(persistentRoot.toPath())) return@withContext rawUri
             if (!canonicalSource.exists()) return@withContext rawUri
 
             val target = createFile(context, "pin", extension)
@@ -35,7 +60,7 @@ object PersistentImageStore {
                 canonicalSource.inputStream().use { input ->
                     FileOutputStream(target).use { output -> input.copyTo(output) }
                 }
-                Uri.fromFile(if (extension in setOf("pdf", "epub")) deduplicateDocument(context, target, extension) else target).toString()
+                Uri.fromFile(if (stored != null) deduplicate(context, target, stored, extension) else target).toString()
             }.getOrElse {
                 target.delete()
                 rawUri
@@ -49,7 +74,7 @@ object PersistentImageStore {
             input.use {
                 FileOutputStream(target).use { output -> input.copyTo(output) }
             }
-            Uri.fromFile(if (extension in setOf("pdf", "epub")) deduplicateDocument(context, target, extension) else target).toString()
+            Uri.fromFile(if (stored != null) deduplicate(context, target, stored, extension) else target).toString()
         }.getOrElse {
             target.delete()
             rawUri
@@ -83,7 +108,7 @@ object PersistentImageStore {
         }.getOrDefault(false)
     }
 
-    private fun deduplicateDocument(context: Context, temporary: File, extension: String): File {
+    private fun deduplicate(context: Context, temporary: File, prefix: String, extension: String): File {
         val digest = MessageDigest.getInstance("SHA-256")
         temporary.inputStream().use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -94,7 +119,7 @@ object PersistentImageStore {
             }
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
-        val stable = File(directory(context), "${extension}_$hash.$extension")
+        val stable = File(directory(context), "${prefix}_$hash.$extension")
         if (stable.exists()) {
             temporary.delete()
             return stable

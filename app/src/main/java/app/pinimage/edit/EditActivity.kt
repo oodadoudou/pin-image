@@ -1,28 +1,31 @@
 package app.pinimage.edit
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
 import android.view.Gravity
-import android.util.TypedValue
-import android.graphics.Typeface
-import android.view.WindowInsetsController
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import app.pinimage.float.FloatController
 import app.pinimage.util.BitmapLoader
 import app.pinimage.R
+import app.pinimage.ui.kit.ChoiceText
+import app.pinimage.ui.kit.GroupGap
+import app.pinimage.ui.kit.IconControl
+import app.pinimage.ui.kit.SliderRow
+import app.pinimage.ui.kit.TOUCH_DP
+import app.pinimage.ui.kit.WrapRow
+import app.pinimage.ui.kit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,7 +38,6 @@ import java.io.FileOutputStream
 
 class EditActivity : Activity() {
 
-    private lateinit var root: LinearLayout
     private lateinit var cropView: CropView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -45,6 +47,7 @@ class EditActivity : Activity() {
     private var adjustments = FilterAdjustments()
     private var renderJob: Job? = null
     private var renderVersion = 0
+    private var cropOutdated = false
     private val retiredBitmaps = mutableListOf<Bitmap>()
     private val history = ArrayDeque<EditorState>()
     private var pendingRotation = 0
@@ -62,161 +65,149 @@ class EditActivity : Activity() {
         LoFi(R.string.filter_lofi, true),
     }
     private var selectedParameter = Parameter.Lightness
-    private lateinit var parameterLabel: TextView
-    private lateinit var parameterBar: SeekBar
+    private lateinit var undoButton: IconControl
+    private lateinit var parameterRow: FrameLayout
+    private var modes: Map<Mode, Pair<ChoiceText, View>> = emptyMap()
+    private var ratios: Map<Float, ChoiceText> = emptyMap()
+    private var presets: Map<FilterPreset, ChoiceText> = emptyMap()
+    private var parameters: Map<Parameter, ChoiceText> = emptyMap()
+    private var saving = false
+
+    private enum class Mode(val label: Int) { Crop(R.string.mode_crop), Filter(R.string.mode_filter), Adjust(R.string.mode_adjust) }
+
+    /** The editor is dark in both modes: colours are judged against a neutral surround. */
+    override fun attachBaseContext(newBase: Context) {
+        val night = Configuration(newBase.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+        }
+        super.attachBaseContext(newBase.createConfigurationContext(night))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        (application as app.pinimage.PinImageApp).container.updater.workOpened()
         sourceUri = intent.getStringExtra(EXTRA_URI)
         itemId = intent.getStringExtra(EXTRA_ITEM_ID)
 
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(20.dp, 14.dp, 20.dp, 10.dp)
-            addView(TextView(this@EditActivity).apply {
-                text = getString(R.string.crop_title)
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-                setTypeface(typeface, Typeface.BOLD)
-            })
-            addView(TextView(this@EditActivity).apply {
-                text = getString(R.string.crop_instruction)
-                setTextColor(0xFF8E8E93.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            })
-        }
-        root.addView(header)
-
         cropView = CropView(this)
-        root.addView(
-            cropView,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            ),
-        )
-
-        val toolbar = HorizontalScrollView(this).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = 16.dp.toFloat()
-                setColor(0xFF1C1C1E.toInt())
-            }
-        }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(8.dp, 6.dp, 8.dp, 6.dp) }
-        toolbar.addView(row)
-        root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins(12.dp, 6.dp, 12.dp, 6.dp)
-        })
-
-        addButton(row, getString(R.string.reset)) { reset() }
-        addButton(row, getString(R.string.undo)) { undo() }
-        addButton(row, getString(R.string.free)) { cropView.setAspect(0f) }
-        addButton(row, "1:1") { cropView.setAspect(1f) }
-        addButton(row, "4:3") { cropView.setAspect(4f / 3f) }
-        addButton(row, "3:4") { cropView.setAspect(3f / 4f) }
-        addButton(row, "16:9") { cropView.setAspect(16f / 9f) }
-        addButton(row, "↶ 90°") { pushHistory(); rotate(-90f) }
-        addButton(row, "↷ 90°") { pushHistory(); rotate(90f) }
-        addButton(row, getString(R.string.flip_horizontal)) { pushHistory(); flipH = !flipH; applyTransform() }
-        addButton(row, getString(R.string.flip_vertical)) { pushHistory(); flipV = !flipV; applyTransform() }
-
-        root.addView(TextView(this).apply {
-            text = getString(R.string.filter_presets)
-            setTextColor(0xFF8E8E93.toInt()); textSize = 12f; setPadding(20.dp, 5.dp, 20.dp, 2.dp)
-        })
-        root.addView(scrollRow { presetRow ->
-            PhotoFilters.presets.forEach { preset ->
-                addButton(presetRow, getString(preset.name)) { pushHistory(); adjustments = preset.adjustments; syncParameter(); renderFilter() }
-            }
-        })
-        root.addView(scrollRow { parameterRow ->
-            Parameter.entries.forEach { parameter ->
-                addButton(parameterRow, getString(parameter.label)) { selectedParameter = parameter; syncParameter() }
-            }
-        })
-        parameterLabel = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 14f; setPadding(20.dp, 4.dp, 20.dp, 0)
-        }
-        root.addView(parameterLabel)
-        parameterBar = SeekBar(this).apply {
-            max = 200
-            setPadding(20.dp, 0, 20.dp, 2.dp)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar?) { pushHistory() }
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val raw = progress - 100
-                    val value = if (selectedParameter.positiveOnly) raw.coerceAtLeast(0) else raw
-                    adjustments = setParameter(adjustments, selectedParameter, value)
-                    parameterLabel.text = getString(R.string.filter_parameter_value, getString(selectedParameter.label), value)
-                    renderFilter(debounce = true)
-                }
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-            })
-        }
-        root.addView(parameterBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 34.dp))
-        syncParameter()
-
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(16.dp, 10.dp, 16.dp, 14.dp)
-            setBackgroundColor(Color.BLACK)
-        }
-        val cancel = styledButton(getString(R.string.cancel), primary = false).apply { setOnClickListener { finish() } }
-        val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 1f) }
-        val done = styledButton(getString(R.string.apply_crop), primary = true).apply { setOnClickListener { applyAndFinish() } }
-        bottom.addView(cancel)
-        bottom.addView(spacer)
-        bottom.addView(done)
-        root.addView(bottom)
-
+        val wide = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        root.addView(titleBar(), LinearLayout.LayoutParams(wide, wrap))
+        root.addView(cropView, LinearLayout.LayoutParams(wide, 0, 1f))
+        root.addView(toolArea(), LinearLayout.LayoutParams(wide, wrap))
         setContentView(root)
-        window.insetsController?.setSystemBarsAppearance(
-            0,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-        )
 
+        openMode(Mode.Crop)
+        chooseAspect(0f)
+        syncControls()
         load()
     }
 
-    private fun addButton(row: LinearLayout, label: String, action: () -> Unit) {
-        val btn = styledButton(label, primary = false).apply { setOnClickListener { action() } }
-        row.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    override fun onStart() {
+        super.onStart()
+        FloatController.coverPins(true)
     }
 
-    private fun scrollRow(build: (LinearLayout) -> Unit): HorizontalScrollView = HorizontalScrollView(this).apply {
+    override fun onStop() {
+        FloatController.coverPins(false)
+        super.onStop()
+    }
+
+    private fun titleBar() = LinearLayout(this).apply {
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        undoButton = IconControl(context, R.drawable.ic_undo, R.string.undo) { undo() }
+        addView(IconControl(context, R.drawable.ic_close, R.string.cancel) { finish() })
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(undoButton)
+        addView(IconControl(context, R.drawable.ic_reset, R.string.reset) { reset() })
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(IconControl(context, R.drawable.ic_check, R.string.done, filled = true) { applyAndFinish() })
+    }
+
+    private fun toolArea() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(4), 0, dp(6))
+        val wide = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val panels = mapOf(Mode.Crop to cropTools(), Mode.Filter to filterTools(), Mode.Adjust to adjustTools())
+        // Every panel keeps its place, so the picture stays still when the mode changes.
+        addView(FrameLayout(context).apply {
+            panels.values.forEach { addView(it, FrameLayout.LayoutParams(wide, wrap, Gravity.CENTER)) }
+        }, LinearLayout.LayoutParams(wide, wrap))
+        addView(WrapRow(context, centered = true).apply {
+            Mode.entries.forEach { mode ->
+                val tab = ChoiceText(context, getString(mode.label)) { openMode(mode) }
+                modes = modes + (mode to (tab to panels.getValue(mode)))
+                addView(tab)
+            }
+        }, LinearLayout.LayoutParams(wide, wrap))
+    }
+
+    private fun cropTools() = WrapRow(this, centered = true).apply {
+        setPadding(dp(8), 0, dp(8), 0)
+        listOf(0f to getString(R.string.free), 1f to "1:1", 4f / 3f to "4:3", 3f / 4f to "3:4", 16f / 9f to "16:9").forEach { (ratio, label) ->
+            val choice = ChoiceText(context, label) { chooseAspect(ratio) }
+            ratios = ratios + (ratio to choice)
+            addView(choice)
+        }
+        addView(GroupGap(context))
+        fun tool(icon: Int, label: Int, action: () -> Unit) = addView(IconControl(context, icon, label) { pushHistory(); action(); syncControls() })
+        tool(R.drawable.ic_rotate_left, R.string.rotate_left) { rotate(-90f) }
+        tool(R.drawable.ic_rotate_right, R.string.rotate_right) { rotate(90f) }
+        tool(R.drawable.ic_flip_h, R.string.flip_horizontal) { flipH = !flipH; applyTransform() }
+        tool(R.drawable.ic_flip_v, R.string.flip_vertical) { flipV = !flipV; applyTransform() }
+    }
+
+    private fun filterTools() = scrollRow { row ->
+        PhotoFilters.presets.forEach { preset ->
+            val choice = ChoiceText(this, getString(preset.name)) {
+                pushHistory()
+                adjustments = preset.adjustments
+                syncControls()
+                renderFilter()
+            }
+            presets = presets + (preset to choice)
+            row.addView(choice)
+        }
+    }
+
+    private fun adjustTools() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        parameterRow = FrameLayout(context)
+        addView(parameterRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH_DP)))
+        addView(scrollRow { row ->
+            Parameter.entries.forEach { parameter ->
+                val choice = ChoiceText(context, getString(parameter.label)) { selectedParameter = parameter; syncControls() }
+                parameters = parameters + (parameter to choice)
+                row.addView(choice)
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun scrollRow(build: (LinearLayout) -> Unit) = HorizontalScrollView(this).apply {
         isHorizontalScrollBarEnabled = false
-        addView(LinearLayout(this@EditActivity).apply {
-            orientation = LinearLayout.HORIZONTAL; setPadding(12.dp, 2.dp, 12.dp, 2.dp); build(this)
+        isFillViewport = true
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+            build(this)
         })
     }
 
-    private fun styledButton(label: String, primary: Boolean): Button = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setTextColor(if (primary) Color.WHITE else 0xFF0A84FF.toInt())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(14.dp, 7.dp, 14.dp, 7.dp)
-        background = GradientDrawable().apply {
-            cornerRadius = 10.dp.toFloat()
-            setColor(if (primary) 0xFF0A84FF.toInt() else 0xFF2C2C2E.toInt())
-        }
+    private fun openMode(mode: Mode) = modes.forEach { (each, views) ->
+        views.first.choose(each == mode)
+        views.second.visibility = if (each == mode) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun chooseAspect(ratio: Float) {
+        ratios.forEach { (each, choice) -> choice.choose(each == ratio) }
+        cropView.setAspect(ratio)
     }
 
     private fun load() {
@@ -241,8 +232,8 @@ class EditActivity : Activity() {
         val src = source ?: return
         current?.takeIf { it !== src }?.let(retiredBitmaps::add)
         current = src
-        syncParameter()
-        renderFilter()
+        syncControls()
+        renderFilter(resetCrop = true)
     }
 
     private fun rotate(degrees: Float) {
@@ -268,14 +259,21 @@ class EditActivity : Activity() {
     }
 
     private fun undo() {
-        val state = history.removeLastOrNull() ?: return
+        val now = EditorState(pendingRotation, flipH, flipV, adjustments)
+        val state = generateSequence { history.removeLastOrNull() }.firstOrNull { it != now }
+        if (state == null) return syncControls()
+        val turned = state.copy(filter = now.filter) != now
         pendingRotation = state.rotation; flipH = state.flipH; flipV = state.flipV; adjustments = state.filter
-        syncParameter(); applyTransform()
+        syncControls()
+        // Taking back a filter leaves the crop alone.
+        if (turned) applyTransform() else renderFilter()
     }
 
     private fun renderFilter(debounce: Boolean = false, resetCrop: Boolean = false) {
         val base = current ?: return
         val values = adjustments
+        // Stays set until a preview is shown, also when the next change overtakes this one.
+        if (resetCrop) cropOutdated = true
         val version = ++renderVersion
         renderJob?.cancel()
         renderJob = scope.launch {
@@ -284,15 +282,31 @@ class EditActivity : Activity() {
             if (version != renderVersion) { rendered.recycle(); return@launch }
             preview?.takeIf { it !== base && it !== rendered }?.recycle()
             preview = rendered
-            cropView.setImage(rendered, resetCrop)
+            cropView.setImage(rendered, cropOutdated)
+            cropOutdated = false
         }
     }
 
-    private fun syncParameter() {
-        if (!::parameterBar.isInitialized) return
-        val value = getParameter(adjustments, selectedParameter)
-        parameterBar.progress = value + 100
-        parameterLabel.text = getString(R.string.filter_parameter_value, getString(selectedParameter.label), value)
+    private fun syncControls() {
+        undoButton.isEnabled = history.isNotEmpty()
+        presets.forEach { (preset, choice) -> choice.choose(preset.adjustments == adjustments) }
+        parameters.forEach { (parameter, choice) -> choice.choose(parameter == selectedParameter) }
+        val parameter = selectedParameter
+        val slider = SliderRow(
+            this,
+            label = null,
+            range = if (parameter.positiveOnly) 0..100 else -100..100,
+            value = getParameter(adjustments, parameter),
+            format = { it.toString() },
+            onStart = { pushHistory(); undoButton.isEnabled = true },
+            onChange = { value ->
+                adjustments = setParameter(adjustments, parameter, value)
+                presets.forEach { (preset, choice) -> choice.choose(preset.adjustments == adjustments) }
+                renderFilter(debounce = true)
+            },
+        )
+        parameterRow.removeAllViews()
+        parameterRow.addView(slider, FrameLayout.LayoutParams(minOf(dp(480), resources.displayMetrics.widthPixels - dp(24)), dp(TOUCH_DP), Gravity.CENTER))
     }
 
     private fun getParameter(a: FilterAdjustments, p: Parameter) = when (p) {
@@ -312,9 +326,13 @@ class EditActivity : Activity() {
     }
 
     private fun applyAndFinish() {
-        val base = current ?: return finish()
-        val cropRect = cropView.currentCropRect() ?: return finish()
+        if (saving) return
+        saving = true
         scope.launch {
+            // The crop belongs to the newest preview, which may still be on its way.
+            renderJob?.join()
+            val base = current ?: return@launch finish()
+            val cropRect = cropView.currentCropRect() ?: return@launch finish()
             val result = withContext(Dispatchers.IO) {
                 val bmp = PhotoFilterRenderer.apply(base, adjustments)
                 val left = cropRect.left.coerceIn(0f, (bmp.width - 1).toFloat()).toInt()
@@ -330,6 +348,9 @@ class EditActivity : Activity() {
             }
             if (itemId != null) {
                 app.pinimage.float.ViewRegistry.get(itemId!!)?.replaceImage(result)
+            } else {
+                // A screenshot has no pin yet, and nobody waits for the result.
+                FloatController.pin(result)
             }
             val data = Intent().apply {
                 putExtra(EXTRA_RESULT_URI, result)
@@ -341,6 +362,7 @@ class EditActivity : Activity() {
     }
 
     override fun onDestroy() {
+        (application as app.pinimage.PinImageApp).container.updater.workClosed()
         renderJob?.cancel()
         preview?.takeIf { it !== current && it !== source }?.recycle()
         current?.takeIf { it !== source }?.recycle()
@@ -354,6 +376,4 @@ class EditActivity : Activity() {
         const val EXTRA_ITEM_ID = "extra_item_id"
         const val EXTRA_RESULT_URI = "extra_result_uri"
     }
-
-    private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 }

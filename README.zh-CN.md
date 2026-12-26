@@ -1,45 +1,60 @@
-# Pin Image
+<p align="center">
+  <img src="assets/readme/hero.svg" width="100%" alt="Pin Image">
+</p>
+<p align="center"><strong>画画时，让参考图一直浮在画布上。</strong></p>
+<p align="center">
+  <a href="https://github.com/oodadoudou/pin-image/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/oodadoudou/pin-image?style=flat-square"></a>
+  <a href="https://github.com/oodadoudou/pin-image/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/oodadoudou/pin-image/total?style=flat-square"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Android%2011%2B-lightgrey?style=flat-square">
+</p>
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-[English](./README.md) · **简体中文**
+---
 
-Pin Image 是一款完全本地运行的 Android 悬浮参考工具。你可以把图片、拼图、PDF 和 EPUB 电子书固定在其他应用上方，在不离开当前工作的情况下移动、缩放、旋转、编辑图片或继续阅读。
+### 功能
 
-## 主要功能
+- **悬浮参考图**：可以同时放好几张，每张都能单独挪位置、调大小、旋转、调不透明度。
+- **点穿**：笔可以穿过参考图，直接画在下面的画布上，点一下角上的按钮就收回。
+- **镜像、黑白和取色**：检查形体和明暗，取到的颜色可以复制色值。
+- **文件库和分组**：一次加很多张，按分组放好，几张一起并排悬浮。
+- **截图变参考**：点一下截取屏幕，直接悬浮，也可以先裁切或存进相册。
+- **拼图**：把很多图片排在一张画布上，整张悬浮或导出。
+- **图片编辑**：裁切、旋转、翻转、7 种滤镜、13 项调节。
+- **PDF 和 EPUB**：教程和书放在画布旁边看，下次接着上次的位置。
+- **备份**：文件库、分组和拼图存成一个文件，换设备时恢复。
+- **应用内更新**：新版本先检查再安装，出问题时原来的版本照常使用。
 
-- **窗口与内容独立控制**：调整悬浮窗口大小不会改变图片比例；平移和缩放内容也不会移动窗口。
-- **支持图片、PDF 和 EPUB**：连续阅读文档、快速跳转 PDF 页码、调整 EPUB 字号并恢复上次阅读位置。
-- **多图拼图画布**：自由排列、变换、分层、复制和导出多张参考图片。
-- **本地图片编辑**：裁切、旋转、翻转、撤销、7 套快捷滤镜以及 13 项手动调节参数。
-- **文件库管理**：显示预览和文件名，支持重命名、单项或批量移除；双击才会悬浮，减少误触。
-- **隐私优先**：没有网络权限、账户、统计分析、广告或云端上传。
+### 为什么用 Pin Image
 
-## 下载
+- **画布不用让位**：参考图想放哪就放哪，不用分走半个屏幕。
+- **不收集任何东西**：没有账号、广告和统计，图片不会离开你的设备。联网只用来到 GitHub 看有没有新版本，可以在设置里关掉。
+- **轻巧**：安装包很小，也没有额外的后台任务。
 
-需要 Android 11 或更高版本。请前往 [GitHub Releases](https://github.com/oodadoudou/pin-image/releases/latest) 下载最新 APK。
+### 安装
 
-由于 APK 并非通过 Google Play 分发，Android 可能会要求你允许浏览器或文件管理器安装未知来源应用。
+从 [Releases](https://github.com/oodadoudou/pin-image/releases/latest) 下载最新版。
 
-## 权限说明
+| 平台 | 下载 | 步骤 |
+| ---- | ---- | ---- |
+| Android 11 或更高 | `.apk` | 打开文件，按提示允许安装。 |
 
-- **在其他应用上层显示**：用于显示悬浮参考内容。
-- **无障碍服务**：用于可选的一键截图悬浮按钮。Pin Image 只调用 Android 截图接口，不会分析屏幕内容。
-- **通知**：提供隐藏、恢复和关闭全部悬浮内容的快捷操作。
-- **Photo Picker**：无需申请完整存储权限即可导入图片。
+第一次打开时，允许 Pin Image 显示在其他应用上层。截图按钮还需要开启它的无障碍服务，这个服务只用来截图，不会读取屏幕内容。
 
-## 从源码构建
+### 从源码运行
 
 需要 Android SDK 35 和 JDK 17。
 
-```sh
+```bash
+git clone https://github.com/oodadoudou/pin-image.git
+cd pin-image
 ./gradlew :app:assembleDebug
 ```
 
-APK 会生成在 `app/build/outputs/apk/debug/app-debug.apk`。
+### 交流
 
-## 格式说明
-
-PDF 使用 Android 本地渲染器。EPUB 主要支持无 DRM、可重排版的 EPUB 2/3；带脚本、受 DRM 保护或结构复杂的固定版式电子书可能无法完整显示。
-
-## 许可
+问题和建议：[GitHub Issues](https://github.com/oodadoudou/pin-image/issues)。
 
 Copyright © 2026. All rights reserved.

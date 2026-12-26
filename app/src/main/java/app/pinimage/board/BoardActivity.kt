@@ -8,18 +8,18 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Matrix
 import android.graphics.RectF
-import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import android.text.TextUtils
 import android.util.TypedValue
-import android.view.WindowInsetsController
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,6 +27,11 @@ import app.pinimage.float.FloatController
 import app.pinimage.util.BitmapLoader
 import app.pinimage.util.saveBitmapToGallery
 import app.pinimage.R
+import app.pinimage.ui.kit.GroupGap
+import app.pinimage.ui.kit.IconControl
+import app.pinimage.ui.kit.WrapRow
+import app.pinimage.ui.kit.askBeforeLosing
+import app.pinimage.ui.kit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,8 +52,11 @@ class BoardActivity : ComponentActivity() {
     private var originalBoard: Board? = null
     private var discardRequested = false
     private val undoHistory = ArrayDeque<Board>()
-    private lateinit var undoButton: Button
-    private lateinit var freeTransformButton: Button
+    private lateinit var undoButton: IconControl
+    private lateinit var freeTransformButton: IconControl
+    private lateinit var boardTools: View
+    private lateinit var objectTools: View
+    private var backgroundDots: Map<BoardBackground, BackgroundDot> = emptyMap()
     private var freeTransformEnabled = false
 
     private val editObject = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -76,7 +84,8 @@ class BoardActivity : ComponentActivity() {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: SecurityException) {}
             scope.launch {
-                val bmp = withContext(Dispatchers.IO) { BitmapLoader.load(this@BoardActivity, uri.toString()) }
+                val stored = app.pinimage.util.PersistentImageStore.ensurePersistent(this@BoardActivity, uri.toString())
+                val bmp = withContext(Dispatchers.IO) { BitmapLoader.load(this@BoardActivity, stored) }
                 if (bmp != null) {
                     recordUndoState()
                     val maxW = board.canvasWidth * 0.4f
@@ -85,7 +94,7 @@ class BoardActivity : ComponentActivity() {
                     val h = bmp.height * scale
                     val obj = BoardObject(
                         id = UUID.randomUUID().toString(),
-                        imageUri = uri.toString(),
+                        imageUri = stored,
                         x = (board.canvasWidth - w) / 2f + (kotlin.random.Random.nextInt(-50, 50)),
                         y = (board.canvasHeight - h) / 2f + (kotlin.random.Random.nextInt(-50, 50)),
                         width = w,
@@ -101,9 +110,8 @@ class BoardActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.WHITE
-        window.navigationBarColor = Color.WHITE
-        val boardId = intent.getStringExtra(EXTRA_BOARD_ID)
+        (application as app.pinimage.PinImageApp).container.updater.workOpened()
+        val boardId = savedInstanceState?.getString(EXTRA_BOARD_ID) ?: intent.getStringExtra(EXTRA_BOARD_ID)
         if (boardId != null) {
             val restored = (application as app.pinimage.PinImageApp).container.boards.get(boardId)
             if (restored != null) {
@@ -112,137 +120,106 @@ class BoardActivity : ComponentActivity() {
             }
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF2F2F7.toInt())
-        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-
-        val primaryActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(10.dp, 8.dp, 10.dp, 8.dp)
-            setBackgroundColor(Color.WHITE)
-        }
-        addButton(primaryActions, getString(R.string.add_images), filled = true) { launchImagePicker() }
-        undoButton = addButton(primaryActions, getString(R.string.undo)) { undo() }
-        primaryActions.addView(TextView(this).apply {
-            text = if (board.name == "New Board") getString(R.string.new_board) else board.name
-            setTextColor(0xFF1C1C1E.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = android.view.Gravity.CENTER
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addButton(primaryActions, getString(R.string.discard), destructive = true) { discardBoard() }
-        addButton(primaryActions, getString(R.string.done), filled = true) { finishBoard() }
-        root.addView(primaryActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
         boardView = BoardCanvas(this).apply {
             setBoard(board)
             onSelect = { selected ->
                 selectedId = selected?.id
                 updateToolbarState()
             }
-            onBoardChanged = { updated ->
-                board = updated
-            }
+            onBoardChanged = { updated -> board = updated }
             onTransformStarted = { recordUndoState() }
         }
-        root.addView(
-            boardView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
-        )
-
-        val toolbar = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(0xFFF2F2F7.toInt())
-        }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(8.dp, 7.dp, 8.dp, 7.dp) }
-        toolbar.addView(row)
-        root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        addButton(row, getString(R.string.flip_horizontal)) { modifySelected { it.copy(flipH = !it.flipH) } }
-        addButton(row, getString(R.string.flip_vertical)) { modifySelected { it.copy(flipV = !it.flipV) } }
-        addButton(row, getString(R.string.rotate_left)) { modifySelected { it.copy(rotation = it.rotation - 90f) } }
-        addButton(row, getString(R.string.rotate_right)) { modifySelected { it.copy(rotation = it.rotation + 90f) } }
-        addButton(row, getString(R.string.crop)) { cropSelected() }
-        addButton(row, getString(R.string.duplicate)) { duplicateSelected() }
-        addButton(row, getString(R.string.delete), destructive = true) { deleteSelected() }
-        addButton(row, getString(R.string.forward)) { reorderSelected(+1) }
-        addButton(row, getString(R.string.backward)) { reorderSelected(-1) }
-        freeTransformButton = addButton(row, getString(R.string.free_transform_off)) {
-            freeTransformEnabled = !freeTransformEnabled
-            boardView.setFreeTransformEnabled(freeTransformEnabled)
-            freeTransformButton.text = getString(if (freeTransformEnabled) R.string.free_transform_on else R.string.free_transform_off)
-        }
+        root.addView(titleBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(boardView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(toolArea(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         updateToolbarState()
-
-        val bottomScroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.WHITE)
-        }
-        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(8.dp, 7.dp, 8.dp, 10.dp) }
-        addButton(bottom, getString(R.string.background_white)) { setBackground(BoardBackground.White) }
-        addButton(bottom, getString(R.string.background_black)) { setBackground(BoardBackground.Black) }
-        addButton(bottom, getString(R.string.background_transparent)) { setBackground(BoardBackground.Transparent) }
-        addButton(bottom, getString(R.string.fit_canvas)) { fitCanvasToContent() }
-        addButton(bottom, getString(R.string.export_png)) { saveBoard() }
-        addButton(bottom, getString(R.string.pin), filled = true) { pinBoard() }
-        bottomScroller.addView(bottom)
-        root.addView(bottomScroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
         setContentView(root)
-        window.insetsController?.setSystemBarsAppearance(
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-        )
+    }
+
+    private fun titleBar() = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        undoButton = IconControl(context, R.drawable.ic_undo, R.string.undo) { undo() }
+        addView(IconControl(context, R.drawable.ic_close, R.string.discard) { askDiscard() })
+        addView(undoButton)
+        addView(TextView(context).apply {
+            text = if (board.name == "New Board") getString(R.string.new_board) else board.name
+            setTextColor(getColor(R.color.text))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(IconControl(context, R.drawable.ic_export, R.string.export_png) { saveBoard() })
+        addView(IconControl(context, R.drawable.ic_pin, R.string.pin) { pinBoard() })
+        addView(IconControl(context, R.drawable.ic_check, R.string.done) { finishBoard() })
+        addView(GroupGap(context, 4))
+        addView(IconControl(context, R.drawable.ic_plus, R.string.add_image, filled = true) { launchImagePicker() })
+    }
+
+    /** Both rows keep their place, so choosing a picture never moves the board. */
+    private fun toolArea() = FrameLayout(this).apply {
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        boardTools = WrapRow(context, centered = true).apply {
+            BoardBackground.entries.forEach { choice ->
+                val dot = BackgroundDot(context, choice) { setBackground(choice) }
+                backgroundDots = backgroundDots + (choice to dot)
+                addView(dot)
+            }
+            addView(GroupGap(context))
+            addView(IconControl(context, R.drawable.ic_fit, R.string.fit_canvas) { fitCanvasToContent() })
+        }
+        objectTools = WrapRow(context, centered = true).apply {
+            fun tool(icon: Int, label: Int, action: () -> Unit) = addView(IconControl(context, icon, label, action = action))
+            tool(R.drawable.ic_crop, R.string.edit_image) { cropSelected() }
+            freeTransformButton = IconControl(context, R.drawable.ic_free, R.string.free_transform) {
+                freeTransformEnabled = !freeTransformEnabled
+                boardView.setFreeTransformEnabled(freeTransformEnabled)
+                freeTransformButton.paint(freeTransformEnabled)
+            }
+            addView(freeTransformButton)
+            tool(R.drawable.ic_rotate_left, R.string.rotate_left) { modifySelected { it.copy(rotation = it.rotation - 90f) } }
+            tool(R.drawable.ic_rotate_right, R.string.rotate_right) { modifySelected { it.copy(rotation = it.rotation + 90f) } }
+            tool(R.drawable.ic_flip_h, R.string.flip_horizontal) { modifySelected { it.copy(flipH = !it.flipH) } }
+            tool(R.drawable.ic_flip_v, R.string.flip_vertical) { modifySelected { it.copy(flipV = !it.flipV) } }
+            addView(GroupGap(context))
+            tool(R.drawable.ic_forward, R.string.forward) { reorderSelected(+1) }
+            tool(R.drawable.ic_backward, R.string.backward) { reorderSelected(-1) }
+            tool(R.drawable.ic_copy, R.string.duplicate) { duplicateSelected() }
+            tool(R.drawable.ic_trash, R.string.delete) { deleteSelected() }
+        }
+        listOf(boardTools, objectTools).forEach {
+            addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(EXTRA_BOARD_ID, board.id)
     }
 
     override fun onPause() {
         super.onPause()
-        if (!discardRequested) (application as app.pinimage.PinImageApp).container.boards.upsert(board)
+        if (!discardRequested) keepBoard()
     }
 
     override fun onDestroy() {
+        (application as app.pinimage.PinImageApp).container.updater.workClosed()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun addButton(
-        row: LinearLayout,
-        label: String,
-        filled: Boolean = false,
-        destructive: Boolean = false,
-        action: () -> Unit,
-    ): Button {
-        val btn = Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(
-                when {
-                    filled -> Color.WHITE
-                    destructive -> 0xFFFF3B30.toInt()
-                    else -> 0xFF007AFF.toInt()
-                },
-            )
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(13.dp, 8.dp, 13.dp, 8.dp)
-            background = GradientDrawable().apply {
-                cornerRadius = 12.dp.toFloat()
-                setColor(if (filled) 0xFF007AFF.toInt() else Color.WHITE)
-            }
-            setOnClickListener { action() }
-        }
-        row.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 42.dp).apply {
-            setMargins(3.dp, 0, 3.dp, 0)
-        })
-        return btn
+    /** A board that was opened and left untouched is not worth a place in the list. */
+    private fun keepBoard() {
+        val untouched = originalBoard == null && board.objects.isEmpty() && undoHistory.isEmpty()
+        if (!untouched) (application as app.pinimage.PinImageApp).container.boards.upsert(board)
     }
 
     private fun launchImagePicker() {
@@ -252,8 +229,13 @@ class BoardActivity : ComponentActivity() {
     }
 
     private fun finishBoard() {
-        (application as app.pinimage.PinImageApp).container.boards.upsert(board)
+        keepBoard()
         finish()
+    }
+
+    private fun askDiscard() {
+        val changed = if (originalBoard == null) board.objects.isNotEmpty() else board != originalBoard
+        if (changed) askBeforeLosing(R.string.discard_title, R.string.keep_editing, R.string.discard) { discardBoard() } else discardBoard()
     }
 
     private fun discardBoard() {
@@ -264,7 +246,10 @@ class BoardActivity : ComponentActivity() {
     }
 
     private fun updateToolbarState() {
-        if (::undoButton.isInitialized) undoButton.isEnabled = undoHistory.isNotEmpty()
+        undoButton.isEnabled = undoHistory.isNotEmpty()
+        objectTools.visibility = if (selectedId == null) View.INVISIBLE else View.VISIBLE
+        boardTools.visibility = if (selectedId == null) View.VISIBLE else View.INVISIBLE
+        backgroundDots.forEach { (choice, dot) -> dot.choose(choice == board.background) }
     }
 
     private fun recordUndoState() {
@@ -313,6 +298,7 @@ class BoardActivity : ComponentActivity() {
         board = board.copy(objects = board.objects.filterNot { it.id == id })
         selectedId = null
         boardView.setBoard(board)
+        updateToolbarState()
     }
 
     private fun cropSelected() {
@@ -344,6 +330,7 @@ class BoardActivity : ComponentActivity() {
         recordUndoState()
         board = board.copy(background = bg)
         boardView.setBoard(board)
+        updateToolbarState()
     }
 
     private fun fitCanvasToContent() {
@@ -370,11 +357,6 @@ class BoardActivity : ComponentActivity() {
             canvasHeight = ceil(maxY - minY).toInt().coerceAtLeast(1),
             objects = board.objects.map { it.copy(x = it.x + shiftX, y = it.y + shiftY) },
         )
-        boardView.setBoard(board)
-    }
-
-    private fun setCanvasSize(width: Int, height: Int) {
-        board = board.copy(canvasWidth = width, canvasHeight = height)
         boardView.setBoard(board)
     }
 
@@ -411,7 +393,8 @@ class BoardActivity : ComponentActivity() {
     private fun saveBoard() {
         scope.launch {
             val bmp = renderBoard()
-            saveBitmapToGallery(this@BoardActivity, bmp, "board_${System.currentTimeMillis()}", Bitmap.CompressFormat.PNG)
+            val saved = saveBitmapToGallery(this@BoardActivity, bmp, "board_${System.currentTimeMillis()}", Bitmap.CompressFormat.PNG) != null
+            Toast.makeText(this@BoardActivity, if (saved) R.string.exported else R.string.export_failed, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -432,6 +415,4 @@ class BoardActivity : ComponentActivity() {
         private const val MAX_UNDO_STEPS = 50
         private const val MAX_RENDER_DIMENSION = 4096f
     }
-
-    private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 }

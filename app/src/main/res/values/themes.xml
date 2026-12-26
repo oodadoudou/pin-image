@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.PinImage" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#007AFF</item>
-        <item name="android:windowBackground">#F2F2F7</item>
-        <item name="android:statusBarColor">#F2F2F7</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:statusBarColor">@color/background</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">@color/background</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+    <!-- Pictures are judged against a neutral dark surround in both modes. -->
+    <style name="Theme.PinImage.Editor" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#D6906F</item>
+        <item name="android:windowBackground">#151617</item>
+        <item name="android:statusBarColor">#151617</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#151617</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

@@ -23,17 +23,17 @@ class PinImageApp : Application() {
 
     private fun migrateLegacyImageUris() {
         appScope.launch {
-            val recent = container.recent.items.value.map { uri ->
-                PersistentImageStore.ensurePersistent(this@PinImageApp, uri)
-            }
-            container.recent.replaceAll(recent)
-
-            val boards = container.boards.boards.value.map { board ->
-                board.copy(objects = board.objects.map { obj ->
-                    obj.copy(imageUri = PersistentImageStore.ensurePersistent(this@PinImageApp, obj.imageUri))
-                })
-            }
-            container.boards.replaceAll(boards)
+            val boards = container.boards.boards
+            val used = container.recent.items.value + boards.value.flatMap { board -> board.objects.map { it.imageUri } }
+            val moved = used.distinct()
+                .associateWith { PersistentImageStore.ensurePersistent(this@PinImageApp, it, arranged = true) }
+                .filter { (old, new) -> old != new }
+            if (moved.isEmpty()) return@launch
+            // Read again: files may have been added while the old ones were copied.
+            container.recent.replaceAll(container.recent.items.value.map { moved[it] ?: it })
+            container.boards.replaceAll(boards.value.map { board ->
+                board.copy(objects = board.objects.map { it.copy(imageUri = moved[it.imageUri] ?: it.imageUri) })
+            })
         }
     }
 }

@@ -1,7 +1,11 @@
 package app.pinimage.float
 
 import android.content.Context
-import android.content.Intent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class Pins(val shown: Set<String> = emptySet(), val hidden: Set<String> = emptySet())
 
 /**
  * Thin static facade so non-service code (UI, accessibility service) can ask
@@ -10,27 +14,39 @@ import android.content.Intent
 object FloatController {
 
     private var appContext: Context? = null
+    private val _pins = MutableStateFlow(Pins())
+
+    /** What is on the screen right now, for the library and the screenshot button's menu. */
+    val pins: StateFlow<Pins> = _pins.asStateFlow()
+
+    private val _covered = MutableStateFlow(false)
+
+    /** True while the photo editor is open: pins would lie over the picture being edited. */
+    internal val covered: StateFlow<Boolean> = _covered.asStateFlow()
+
+    internal fun coverPins(covered: Boolean) {
+        _covered.value = covered
+    }
+
+    internal fun publish(pins: Pins) {
+        _pins.value = pins
+    }
 
     fun init(context: Context) {
         if (appContext == null) appContext = context.applicationContext
     }
 
-    fun startControlPanel(context: Context) {
-        appContext = context.applicationContext
-        try {
-            val intent = Intent(context, FloatService::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     fun pin(uri: String) {
         val ctx = appContext ?: return
         FloatService.pinUri(ctx, uri)
+    }
+
+    fun pinAll(uris: List<String>) {
+        appContext?.let { FloatService.pinAll(it, uris) }
+    }
+
+    fun toggle(uri: String) {
+        appContext?.let { FloatService.toggleUri(it, uri) }
     }
 
     fun closeAll() {
@@ -44,18 +60,4 @@ object FloatController {
     fun showAll() {
         appContext?.let { FloatService.send(it, FloatService.ACTION_SHOW_ALL) }
     }
-
-    fun replaceItemImage(itemId: String, newUri: String) {
-        appContext?.let {
-            it.sendBroadcast(
-                Intent(ACTION_REPLACE).setPackage(it.packageName)
-                    .putExtra(EXTRA_ITEM_ID, itemId)
-                    .putExtra(EXTRA_URI, newUri),
-            )
-        }
-    }
-
-    const val ACTION_REPLACE = "app.pinimage.action.REPLACE"
-    const val EXTRA_ITEM_ID = "extra_item_id"
-    const val EXTRA_URI = "extra_uri"
 }

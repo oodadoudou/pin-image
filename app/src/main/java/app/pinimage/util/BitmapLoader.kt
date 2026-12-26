@@ -3,6 +3,7 @@ package app.pinimage.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,12 @@ object BitmapLoader {
             } else {
                 val file = File(uri.removePrefix("file://"))
                 if (!file.exists()) return null
+                if (PersistentImageStore.honoursCamera(file)) {
+                    return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSampleSize(calculateSample(info.size.width, info.size.height))
+                    }
+                }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
                 val sample = calculateSample(bounds.outWidth, bounds.outHeight)

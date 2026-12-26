@@ -20,6 +20,10 @@ class LibraryMetadataStore(private val context: Context) {
             .apply()
     }
 
+    fun forget(uri: String) {
+        preferences.edit().remove("${key(uri)}_name").remove("${key(uri)}_kind").apply()
+    }
+
     fun rename(uri: String, displayName: String) {
         val cleaned = displayName.trim()
         if (cleaned.isNotEmpty()) preferences.edit().putString("${key(uri)}_name", cleaned).apply()
@@ -52,7 +56,7 @@ class LibraryMetadataStore(private val context: Context) {
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: return context.getString(R.string.untitled_file)
         return when {
-            name.matches(Regex("(?:pin|board|screenshot)_\\d+_[0-9a-f-]+\\.png", RegexOption.IGNORE_CASE)) ->
+            name.matches(Regex("(?:pin|board|screenshot|edit)_\\d+_[0-9a-f-]+\\.png|image_[0-9a-f]{32,}\\.png", RegexOption.IGNORE_CASE)) ->
                 context.getString(R.string.library_image)
             name.matches(Regex("pdf_[0-9a-f]{32,}\\.pdf", RegexOption.IGNORE_CASE)) ->
                 context.getString(R.string.pdf_document)

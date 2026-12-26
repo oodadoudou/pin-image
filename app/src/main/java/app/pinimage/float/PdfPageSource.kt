@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -19,8 +20,16 @@ class PdfPageSource private constructor(
     val pages: List<PdfPageInfo>,
 ) : AutoCloseable {
     private val mutex = Mutex()
+    @Volatile private var closing = false
+    private var closed = false
 
-    suspend fun render(index: Int, targetWidth: Int): Bitmap = mutex.withLock {
+    suspend fun render(index: Int, targetWidth: Int): Bitmap = try {
+        mutex.withLock { if (closing) throw CancellationException("The document is closed") else renderPage(index, targetWidth) }
+    } finally {
+        if (closing) close()
+    }
+
+    private fun renderPage(index: Int, targetWidth: Int): Bitmap {
         val info = pages[index]
         val width = targetWidth.coerceIn(1, MAX_RENDER_WIDTH)
         val height = (width * info.height.toFloat() / info.width).toInt().coerceAtLeast(1)
@@ -30,12 +39,21 @@ class PdfPageSource private constructor(
         renderer.openPage(index).use { page ->
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         }
-        bitmap
+        return bitmap
     }
 
+    /** A page may still be drawing on another thread, and Android does not allow closing under it: that thread closes then. */
     override fun close() {
-        renderer.close()
-        descriptor.close()
+        closing = true
+        if (!mutex.tryLock()) return
+        try {
+            if (closed) return
+            closed = true
+            renderer.close()
+            descriptor.close()
+        } finally {
+            mutex.unlock()
+        }
     }
 
     companion object {

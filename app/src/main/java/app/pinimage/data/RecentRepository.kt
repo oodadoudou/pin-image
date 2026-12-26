@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
+/** The files of the library, newest first. */
 class RecentRepository(context: Context) {
 
     private val file: File = File(context.noBackupFilesDir, "recent_pins.json").apply {
@@ -18,7 +19,7 @@ class RecentRepository(context: Context) {
     val items: StateFlow<List<String>> = _items.asStateFlow()
 
     fun push(uri: String) {
-        val next = (listOf(uri) + _items.value.filterNot { it == uri }).take(MAX)
+        val next = (listOf(uri) + _items.value.filterNot { it == uri })
         _items.value = next
         save(next)
     }
@@ -33,7 +34,7 @@ class RecentRepository(context: Context) {
     }
 
     fun replaceAll(items: List<String>) {
-        val next = items.distinct().take(MAX)
+        val next = items.distinct()
         _items.value = next
         save(next)
     }
@@ -46,9 +47,5 @@ class RecentRepository(context: Context) {
 
     private fun save(value: List<String>) {
         writer.write(JsonCodec.encodeRecent(value))
-    }
-
-    companion object {
-        const val MAX = 20
     }
 }
