@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -128,7 +129,7 @@ private fun BoardPreview(board: Board, modifier: Modifier = Modifier) {
                         if ((row + col) % 2 == 0) {
                             drawRect(
                                 Color.White,
-                                topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                topLeft = Offset(x, y),
                                 size = androidx.compose.ui.geometry.Size(cell, cell),
                             )
                         }
@@ -148,8 +149,8 @@ private fun BoardPreview(board: Board, modifier: Modifier = Modifier) {
             val centerY = originY + (obj.y + obj.height / 2f) * scale
             withTransform({
                 translate(centerX, centerY)
-                rotate(obj.rotation)
-                scale(if (obj.flipH) -1f else 1f, if (obj.flipV) -1f else 1f)
+                rotate(obj.rotation, pivot = Offset.Zero)
+                scale(if (obj.flipH) -1f else 1f, if (obj.flipV) -1f else 1f, pivot = Offset.Zero)
             }) {
                 drawImage(image = image, dstOffset = IntOffset(-w / 2, -h / 2), dstSize = IntSize(w, h))
             }
