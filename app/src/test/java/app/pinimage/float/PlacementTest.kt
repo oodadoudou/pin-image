@@ -57,4 +57,21 @@ class PlacementTest {
         assertEquals(Box(0, 700, 300, 100), Box(-250, 790, 300, 100).inside(1000, 800))
         assertEquals(Box(0, 0, 1300, 100), Box(50, 0, 1300, 100).inside(1000, 800))
     }
+
+    @Test
+    fun `a shadow is cut at the edge of the screen`() {
+        assertEquals(Box(170, 270, 560, 760), shadowBox(Box(200, 300, 500, 700), 30, 1000, 1600))
+        assertEquals(Box(0, 0, 130, 130), shadowBox(Box(0, 0, 100, 100), 30, 1000, 1600))
+        assertEquals(Box(870, 1470, 130, 130), shadowBox(Box(900, 1500, 100, 100), 30, 1000, 1600))
+    }
+
+    @Test
+    fun `shadows over each other are counted, and none lies over a pin that lets touches through`() {
+        val own = Box(0, 0, 100, 100)
+        val near = Box(50, 50, 100, 100)
+        val far = Box(300, 300, 50, 50)
+        assertEquals(2, shadowLayers(own, listOf(own, near, far), emptyList()))
+        assertEquals(1, shadowLayers(own, listOf(own, far), listOf(far)))
+        assertEquals(0, shadowLayers(own, listOf(own), listOf(near)))
+    }
 }

@@ -178,6 +178,7 @@ class FloatingToolbar(context: Context, private val pin: FloatingItemView) : Fra
             PinBorderStyle.Hairline to R.string.border_hairline,
             PinBorderStyle.Outline to R.string.border_outline,
             PinBorderStyle.SoftShadow to R.string.border_shadow,
+            PinBorderStyle.Card to R.string.border_card,
         ).forEach { (style, label) ->
             val choice = ChoiceText(context, context.getString(label)) {
                 pin.setBorderStyle(style)

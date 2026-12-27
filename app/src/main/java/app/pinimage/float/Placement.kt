@@ -62,6 +62,22 @@ internal fun Box.inside(screenWidth: Int, screenHeight: Int): Box = copy(
 internal fun Box.overlaps(other: Box): Boolean =
     x < other.x + other.width && other.x < x + width && y < other.y + other.height && other.y < y + height
 
+/** The part of a shadow reaching [margin] beyond [pin] that is on the screen. */
+internal fun shadowBox(pin: Box, margin: Int, screenWidth: Int, screenHeight: Int): Box {
+    val left = (pin.x - margin).coerceAtLeast(0)
+    val top = (pin.y - margin).coerceAtLeast(0)
+    val right = (pin.x + pin.width + margin).coerceAtMost(screenWidth)
+    val bottom = (pin.y + pin.height + margin).coerceAtMost(screenHeight)
+    return Box(left, top, (right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
+}
+
+/**
+ * How many shadows lie over one another at [own], itself included. None may be there at all where a pin lets
+ * touches through: together they could hide so much that Android stops the pen.
+ */
+internal fun shadowLayers(own: Box, shadows: List<Box>, through: List<Box>): Int =
+    if (through.any(own::overlaps)) 0 else shadows.count(own::overlaps)
+
 /** Lays several pins side by side from the right, in rows, as large as all of them fit. */
 internal fun spread(sizes: List<Pair<Int, Int>>, screenWidth: Int, screenHeight: Int, top: Int, gap: Int): List<Box> {
     val scales = generateSequence(1f) { it * 0.9f }.takeWhile { it >= 0.25f }.toList()

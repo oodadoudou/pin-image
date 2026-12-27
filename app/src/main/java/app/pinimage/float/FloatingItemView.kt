@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.util.LruCache
 import android.os.SystemClock
@@ -17,6 +19,7 @@ import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -141,6 +144,15 @@ class FloatingItemView(
 
     private var toolbar: FloatingToolbar? = null
     private var handle: PassThroughHandle? = null
+    private val shadow = PinShadow(context, this)
+    private val cardPath = Path()
+
+    /** How far the white edge reaches into the frame; the picture keeps clear of it. */
+    val band: Int get() = bandOf(item.display.borderStyle)
+
+    private fun bandOf(style: PinBorderStyle): Int = if (style == PinBorderStyle.Card) CARD_BAND_DP.dp.toInt() else 0
+
+    private val cornerRadius: Float get() = if (item.display.borderStyle.floats) CORNER_DP.dp else 0f
 
     /** Set while a colour is being looked for: the finger then points instead of moving the picture. */
     private var picker: ColorPicker? = null
@@ -152,6 +164,10 @@ class FloatingItemView(
     init {
         setWillNotDraw(false)
         setLayerType(LAYER_TYPE_HARDWARE, null)
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height, cornerRadius)
+        }
+        clipToOutline = item.display.borderStyle.floats
         alpha = item.display.opacity
         bitmapPaint.colorFilter = if (item.display.grey) GREY else null
         val init = FloatArray(9).also { contentMatrix.getValues(it) }
@@ -187,7 +203,7 @@ class FloatingItemView(
         val index = (page - 1).coerceIn(0, pdfPageRects.lastIndex)
         val target = pdfPageRects[index]
         val values = FloatArray(9).also { contentMatrix.getValues(it) }
-        values[Matrix.MTRANS_Y] = 8f.dp - target.top * values[Matrix.MSCALE_Y]
+        values[Matrix.MTRANS_Y] = band + 8f.dp - target.top * values[Matrix.MSCALE_Y]
         contentMatrix.setValues(values)
         pdfCurrentPage = index + 1
         callbacks.onItemUpdated(this, currentItem)
@@ -218,6 +234,8 @@ class FloatingItemView(
         item = newItem
         contentRotation = newItem.content.rotation
         bitmapPaint.colorFilter = if (newItem.display.grey) GREY else null
+        clipToOutline = newItem.display.borderStyle.floats
+        invalidateOutline()
         applyTouch()
         refreshToolbarLockIcon()
         invalidate()
@@ -230,6 +248,25 @@ class FloatingItemView(
             field = value
             applyTouch()
         }
+
+    /** How many shadows lie over one another here, this one included; none is drawn at 0. */
+    var shadowLayers = 1
+        set(value) {
+            if (field == value) return
+            field = value
+            syncShadow()
+        }
+
+    val castsShadow: Boolean get() = item.display.borderStyle.floats && !item.passThrough && visibility == VISIBLE
+
+    /** Before the pin's own window is added, so that the shadow lies under it. */
+    fun attachShadow() = shadow.attach()
+
+    private fun syncShadow() {
+        if (!castsShadow || shadowLayers == 0) return shadow.hide()
+        shadow.alpha = alpha
+        shadow.show(throughOpacity(PinShadow.STRENGTH, touchLimit(), shadowLayers), cornerRadius)
+    }
 
     /** Android asks the window how clear it is, not the view: see [throughOpacity]. */
     fun applyTouch() {
@@ -262,6 +299,7 @@ class FloatingItemView(
         if (item.passThrough && visibility == VISIBLE && layoutParams is android.view.WindowManager.LayoutParams) {
             (handle ?: PassThroughHandle(context, this).also { handle = it }).show()
         } else handle?.hide()
+        syncShadow()
     }
 
     override fun setVisibility(visibility: Int) {
@@ -296,6 +334,7 @@ class FloatingItemView(
 
     fun previewOpacity(value: Float) {
         alpha = value
+        shadow.alpha = value
     }
 
     fun setOpacity(value: Float) {
@@ -305,10 +344,27 @@ class FloatingItemView(
 
     fun currentOpacity(): Float = alpha
 
+    /** A white edge goes around the picture, not over it: the window grows by it and the picture stays where it is. */
     fun setBorderStyle(style: PinBorderStyle) {
-        val updated = currentItem.copy(display = currentItem.display.copy(borderStyle = style))
-        applyExternalUpdate(updated)
+        val grow = bandOf(style) - band
+        val lp = layoutParams as? android.view.WindowManager.LayoutParams
+        if (grow != 0 && lp != null) {
+            lp.x -= grow
+            lp.y -= grow
+            lp.width += 2 * grow
+            lp.height += 2 * grow
+            if (!isEpub) contentMatrix.postTranslate(grow.toFloat(), grow.toFloat())
+        }
+        val frame = lp?.let { FrameTransform(it.x, it.y, it.width, it.height) } ?: item.frame
+        val updated = currentItem.let { it.copy(frame = frame, display = it.display.copy(borderStyle = style)) }
         callbacks.onItemUpdated(this, updated)
+        epubWebView?.let { web -> web.layoutParams = pageLayout() }
+        if (grow != 0 && lp != null) updateWindowLayout(lp)
+    }
+
+    private fun pageLayout() = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+        val edge = band.coerceAtLeast(1)
+        setMargins(edge, edge, edge, edge)
     }
 
     fun rotateContentClockwise() {
@@ -374,14 +430,18 @@ class FloatingItemView(
     fun placeControls() {
         toolbar?.takeIf { it.isOpen }?.place()
         handle?.place()
+        shadow.place()
     }
 
     /** Where the window really is: Android pushes a window that hangs over the edge back onto the screen. */
     fun shownFrame(): Box? {
         val lp = layoutParams as? android.view.WindowManager.LayoutParams ?: return null
-        val screen = android.graphics.Rect().also(::getWindowVisibleDisplayFrame)
-        return Box(lp.x, lp.y, lp.width, lp.height).inside(screen.width(), screen.height())
+        val (screenWidth, screenHeight) = screenSize()
+        return Box(lp.x, lp.y, lp.width, lp.height).inside(screenWidth, screenHeight)
     }
+
+    fun screenSize(): Pair<Int, Int> =
+        android.graphics.Rect().also(::getWindowVisibleDisplayFrame).let { it.width() to it.height() }
 
     fun raiseToolbar() {
         handle?.raise()
@@ -412,6 +472,7 @@ class FloatingItemView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (oldw == 0) post(shadow::place)
         if ((bitmap != null || pdfSource != null || epubWebView != null) && oldw == 0 && oldh == 0 && !restoreContentTransform) {
             fitContentToFrame()
             callbacks.onItemUpdated(this, currentItem)
@@ -481,10 +542,10 @@ class FloatingItemView(
             return
         }
         if (item.mediaKind == MediaKind.Pdf && pdfSource != null) {
-            val scale = ((width - 16f.dp) / pdfDocumentWidth).coerceAtLeast(0.01f)
+            val scale = ((width - 2 * band - 16f.dp) / pdfDocumentWidth).coerceAtLeast(0.01f)
             contentMatrix.reset()
             contentMatrix.postScale(scale, scale)
-            contentMatrix.postTranslate((width - pdfDocumentWidth * scale) / 2f, 0f)
+            contentMatrix.postTranslate((width - pdfDocumentWidth * scale) / 2f, band.toFloat())
             invalidate()
             return
         }
@@ -494,7 +555,7 @@ class FloatingItemView(
         val isQuarterTurn = normalizedRotation in 45f..134.999f || normalizedRotation in 225f..314.999f
         val visualWidth = if (isQuarterTurn) bmp.height.toFloat() else bmp.width.toFloat()
         val visualHeight = if (isQuarterTurn) bmp.width.toFloat() else bmp.height.toFloat()
-        val scale = minOf(width / visualWidth, height / visualHeight)
+        val scale = minOf((width - 2 * band) / visualWidth, (height - 2 * band) / visualHeight)
         val w = bmp.width * scale
         val h = bmp.height * scale
         contentMatrix.reset()
@@ -586,9 +647,7 @@ class FloatingItemView(
             }
         }
         epubWebView = web
-        addView(web, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
-            setMargins(1, 1, 1, 1)
-        })
+        addView(web, 0, pageLayout())
         web.loadUrl(book.readingFile.toURI().toString())
     }
 
@@ -606,6 +665,8 @@ class FloatingItemView(
 
     private fun drawPdf(canvas: Canvas) {
         val source = pdfSource ?: return
+        // A sheet with a shadow around it must not be seen through beside its pages.
+        if (item.display.borderStyle.floats) canvas.drawColor(Color.WHITE)
         val save = canvas.save()
         canvas.rotate(contentRotation, width / 2f, height / 2f)
         canvas.concat(contentMatrix)
@@ -680,6 +741,7 @@ class FloatingItemView(
     /** Frees what the pin holds. Not tied to leaving the window: changing the order takes a pin off and puts it back. */
     fun release() {
         handle?.hide()
+        shadow.detach()
         toolbarHideJob?.cancel()
         toolbar?.hide()
         loadJob?.cancel()
@@ -711,16 +773,15 @@ class FloatingItemView(
                 val inner = 3f.dp
                 canvas.drawRect(inner, inner, width - inner, height - inner, pinBorderPaint)
             }
-            PinBorderStyle.SoftShadow -> {
-                listOf(
-                    1f.dp to 0x55000000,
-                    3f.dp to 0x35000000,
-                    6f.dp to 0x1C000000,
-                ).forEach { (inset, color) ->
-                    pinBorderPaint.color = color
-                    pinBorderPaint.strokeWidth = inset * 2f
-                    canvas.drawRect(inset, inset, width - inset, height - inset, pinBorderPaint)
-                }
+            PinBorderStyle.SoftShadow -> Unit
+            PinBorderStyle.Card -> {
+                val edge = band.toFloat()
+                val inner = cornerRadius - edge / 2f
+                cardPath.rewind()
+                cardPath.fillType = Path.FillType.EVEN_ODD
+                cardPath.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+                cardPath.addRoundRect(edge, edge, width - edge, height - edge, inner, inner, Path.Direction.CW)
+                canvas.drawPath(cardPath, pdfPagePaint)
             }
         }
     }
@@ -781,6 +842,8 @@ class FloatingItemView(
         private const val TOOLBAR_AUTO_HIDE_MS = 5_000L
         private const val PDF_CACHE_BYTES = 64 * 1024 * 1024
         private const val PDF_PAGE_GAP = 18f
+        private const val CARD_BAND_DP = 5f
+        private const val CORNER_DP = 8f
         private val GREY = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     }
 

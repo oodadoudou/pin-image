@@ -144,7 +144,7 @@ class FloatService : Service() {
     }
 
     private fun publish() {
-        balanceThrough()
+        balanceLayers()
         FloatController.publish(
             Pins(
                 shown = views.values.filter { it.visibility != View.GONE }.map { it.originalItem.imageUri }.toSet(),
@@ -153,17 +153,25 @@ class FloatService : Service() {
         )
     }
 
-    private fun balanceThrough() {
+    /** Android stops a pen under windows that together hide too much, so those lying over each other share what is allowed. */
+    private fun balanceLayers() {
         val through = views.values.filter { it.originalItem.passThrough && it.visibility == View.VISIBLE }.associateWith { it.shownFrame() }
         through.forEach { (view, frame) ->
             view.throughLayers = through.values.count { frame != null && it != null && frame.overlaps(it) }
+        }
+        val screen = wm.maximumWindowMetrics.bounds
+        val margin = (PinShadow.MARGIN_DP * resources.displayMetrics.density).toInt()
+        val shadows = views.values.filter { it.castsShadow }
+            .mapNotNull { view -> view.shownFrame()?.let { view to shadowBox(it, margin, screen.width(), screen.height()) } }
+        shadows.forEach { (view, box) ->
+            view.shadowLayers = shadowLayers(box, shadows.map { it.second }, through.values.filterNotNull())
         }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         views.values.forEach { it.post(it::placeControls) }
-        views.values.firstOrNull()?.post(::balanceThrough)
+        views.values.firstOrNull()?.post(::balanceLayers)
     }
 
     private fun cannotRead() = android.widget.Toast.makeText(this, R.string.cannot_open, android.widget.Toast.LENGTH_SHORT).show()
@@ -201,7 +209,10 @@ class FloatService : Service() {
             frame = FrameTransform(x = frame.x, y = frame.y, width = frame.width, height = frame.height),
             mediaKind = mediaKind,
             content = pdfReadingProgress.get(stableUri).takeIf { mediaKind != MediaKind.Image } ?: ContentTransform(),
-            display = DisplayProps(opacity = container.settings.snapshot.first().defaultOpacity),
+            display = DisplayProps(
+                opacity = container.settings.snapshot.first().defaultOpacity,
+                borderStyle = PinBorderStyle.SoftShadow,
+            ),
         )
         addWindowFor(
             item,
@@ -246,6 +257,7 @@ class FloatService : Service() {
             y = item.frame.y
         }
         try {
+            view.attachShadow()
             wm.addView(view, params)
         } catch (error: RuntimeException) {
             // The permission can be taken back at any moment.
@@ -263,8 +275,9 @@ class FloatService : Service() {
 
     private fun updateItem(view: FloatingItemView, newItem: FloatingItem) {
         val changed = view.originalItem.imageUri != newItem.imageUri || view.originalItem.passThrough != newItem.passThrough
+        val moved = view.originalItem.frame != newItem.frame || view.originalItem.display.borderStyle != newItem.display.borderStyle
         view.applyExternalUpdate(newItem)
-        if (changed) publish()
+        if (changed) publish() else if (moved) balanceLayers()
         if (newItem.mediaKind == MediaKind.Pdf || newItem.mediaKind == MediaKind.Epub) {
             pdfReadingProgress.put(newItem.imageUri, newItem.content)
         }
@@ -305,23 +318,29 @@ class FloatService : Service() {
 
     private fun bringToFront(view: FloatingItemView) {
         val id = view.originalItem.id
-        try { wm.removeView(view); wm.addView(view, view.layoutParams) } catch (_: Exception) {}
+        putOnTop(view)
         views.remove(id); views[id] = view
         raiseControls()
         persistOrder()
+    }
+
+    private fun putOnTop(view: FloatingItemView) {
+        try {
+            wm.removeView(view)
+            view.attachShadow()
+            wm.addView(view, view.layoutParams)
+        } catch (error: RuntimeException) {
+            android.util.Log.w("PinImage", "Cannot change the order of a pin", error)
+        }
     }
 
     private fun raiseControls() = views.values.forEach { it.raiseToolbar() }
 
     private fun sendToBack(view: FloatingItemView) {
         val id = view.originalItem.id
-        val others = views.filter { it.key != id }
-        try { wm.removeView(view) } catch (_: Exception) {}
-        views.remove(id)
-        try { wm.addView(view, view.layoutParams) } catch (_: Exception) {}
-        views[id] = view
-        others.forEach { (_, v) ->
-            try { wm.removeView(v); wm.addView(v, v.layoutParams) } catch (_: Exception) {}
+        views.filter { it.key != id }.forEach { (otherId, other) ->
+            putOnTop(other)
+            views.remove(otherId); views[otherId] = other
         }
         raiseControls()
         persistOrder()
@@ -448,7 +467,7 @@ class FloatService : Service() {
             val v = views[id] ?: return
             val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
             scope.launch {
-                container.settings.setLastFrameSize(lp.width, lp.height)
+                container.settings.setLastFrameSize(lp.width - 2 * v.band, lp.height - 2 * v.band)
                 if (container.settings.snapshot.first().snapToEdge) {
                     val bounds = wm.maximumWindowMetrics.bounds
                     val snapThreshold = (24 * resources.displayMetrics.density).toInt()

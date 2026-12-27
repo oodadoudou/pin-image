@@ -123,6 +123,7 @@
     <string name="border_hairline">极细</string>
     <string name="border_outline">细框</string>
     <string name="border_shadow">阴影</string>
+    <string name="border_card">白边</string>
     <string name="rotate">旋转</string>
     <string name="fit_content">显示全部</string>
     <string name="pages">页码</string>

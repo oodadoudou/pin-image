@@ -25,7 +25,7 @@ android {
         minSdk = 30
         targetSdk = 35
         // `-PtestVersion=…` builds a newer copy for the update tests.
-        versionName = providers.gradleProperty("testVersion").getOrElse("1.1.0")
+        versionName = providers.gradleProperty("testVersion").getOrElse("1.1.1")
         versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
         buildConfigField("String", "UPDATE_FEED", "\"https://api.github.com/repos/oodadoudou/pin-image/releases/latest\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

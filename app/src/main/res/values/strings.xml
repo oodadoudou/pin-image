@@ -124,6 +124,7 @@
     <string name="border_hairline">Hairline</string>
     <string name="border_outline">Outline</string>
     <string name="border_shadow">Shadow</string>
+    <string name="border_card">White edge</string>
     <string name="rotate">Rotate</string>
     <string name="fit_content">Show all</string>
     <string name="pages">Pages</string>

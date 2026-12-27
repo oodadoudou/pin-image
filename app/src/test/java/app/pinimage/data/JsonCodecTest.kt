@@ -38,6 +38,14 @@ class JsonCodecTest {
     }
 
     @Test
+    fun everyBorderStyleSurvivesRoundTrip() {
+        PinBorderStyle.entries.forEach { style ->
+            val item = FloatingItem("pin", "file:///pin.png", FrameTransform(0, 0, 100, 100), display = DisplayProps(borderStyle = style))
+            assertEquals(item, JsonCodec.decodeFloatingItems(JsonCodec.encodeFloatingItems(listOf(item))).single())
+        }
+    }
+
+    @Test
     fun pdfKindSurvivesRoundTrip() {
         val item = FloatingItem(
             id = "pdf",

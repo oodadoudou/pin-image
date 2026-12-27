@@ -57,7 +57,11 @@ enum class PinBorderStyle {
     Hairline,
     Outline,
     SoftShadow,
+    Card,
 }
+
+/** Shown as a sheet lying above the drawing, with rounded corners. */
+val PinBorderStyle.floats: Boolean get() = this == PinBorderStyle.SoftShadow || this == PinBorderStyle.Card
 
 @Serializable
 enum class LockState {
